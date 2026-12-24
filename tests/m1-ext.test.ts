@@ -268,6 +268,7 @@ console.log("UNPAIRED_DONE");
     extensionFactories: [
       createShePiExtension({
         transcriptPath,
+        runtimeDir: path.join(workDir, "rt"),
         enableBridge: false,
       }),
     ],
@@ -341,6 +342,7 @@ console.log("UNPAIRED_DONE");
     extensionFactories: [
       createShePiExtension({
         transcriptPath,
+        runtimeDir: path.join(workDir, "rt"),
         enableBridge: false,
       }),
     ],
@@ -490,7 +492,7 @@ test("M5 edited context survives threshold compaction, HTTP 400, retry and reope
   async function start(sessionManager: InstanceType<typeof SessionManager>) {
     const agentDir = path.join(cwd, "agent");
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-      extensionFactories: [createShePiExtension({ transcriptPath, enableBridge: false })] });
+      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: path.join(cwd, "rt"), enableBridge: false })] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
       model: makeMockModel(mock.url), resourceLoader, sessionManager, tools: ["bash"] });

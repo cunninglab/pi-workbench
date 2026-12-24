@@ -1,0 +1,44 @@
+# she-pi-hub.service — generic systemd --user unit template for she-pi Session Hub
+#
+# Install (per-user, no root, no hardcoded usernames):
+#   mkdir -p ~/.config/systemd/user
+#   cp scripts/she-pi-hub.service ~/.config/systemd/user/she-pi-hub.service
+#   # edit WorkingDirectory/ExecStart below if the repo is not ~/she-pi
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now she-pi-hub.service
+#   systemctl --user status she-pi-hub.service
+#
+# Optional overrides (uncomment and edit as needed):
+#   - SHE_PI_ALLOW_HOSTS: comma-separated extra Host/Origin values allowed by the
+#     hub CSRF/DNS-rebinding guard (for example your Tailscale MagicDNS name or
+#     custom domain). Leave unset/empty for loopback-only access.
+#
+# Environment placeholders:
+#   SHE_PI_HOST=127.0.0.1   bind address (keep loopback; use ssh -L or a proxy)
+#   SHE_PI_PORT=7420        listen port
+#   SHE_PI_ALLOW_HOSTS=     optional comma-separated allowed hostnames
+#
+# The unit uses %h (the invoking user's home directory), so it works for any
+# Linux username. Adjust WorkingDirectory and ExecStart paths to match where
+# this repository lives.
+
+[Unit]
+Description=she-pi Session Hub (local HTTP + SSE daemon)
+Documentation=file://%h/she-pi/README.md
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/she-pi
+Environment=SHE_PI_HOST=127.0.0.1
+Environment=SHE_PI_PORT=7420
+# Environment=SHE_PI_ALLOW_HOSTS=my-host.tailnet-name.ts.net
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/env node packages/hub/src/cli.ts
+Restart=on-failure
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

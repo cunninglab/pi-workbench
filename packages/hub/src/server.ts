@@ -163,10 +163,7 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
       }
     }
     if (method === "GET" && !pathname.startsWith("/api/")) {
-      let asset = await readAsset(options.webDir ?? defaultWeb, pathname);
-      if (!asset && !options.webDir && ["/", "/app.js", "/md.js"].includes(pathname)) {
-        asset = await readAsset(path.join(import.meta.dirname, "fallback"), pathname);
-      }
+      const asset = await readAsset(options.webDir ?? defaultWeb, pathname);
       if (asset) {
         res.writeHead(200, { "Content-Type": asset.type });
         return res.end(asset.body);

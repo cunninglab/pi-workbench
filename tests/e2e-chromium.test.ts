@@ -377,7 +377,6 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
     send({ kind: "status", isStreaming: false, model: "openai/gpt-6.3-astra", thinkingLevel: "high" });
   });
   await new Promise<void>((resolve) => bridgeServer.listen(sockPath, () => resolve()));
-  t.after(() => new Promise<void>((r) => bridgeServer.close(() => r())));
 
   const hub = await createHubServer({
     host: "127.0.0.1",
@@ -388,6 +387,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
     token: "stress-tok",
   });
   t.after(() => hub.close());
+  t.after(() => new Promise<void>((r) => bridgeServer.close(() => r())));
 
   const cdp = await launchChromium();
   t.after(() => cdp.close());
@@ -416,6 +416,9 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
         await new Promise(r => requestAnimationFrame(r));
         const vrows = document.querySelectorAll(".vlist-row").length;
         const vlist = document.querySelector(".vlist");
+        vlist.scrollTop = vlist.scrollHeight;
+        await new Promise(r => requestAnimationFrame(r));
+        const sawLine10000 = vlist.textContent.includes("line=10000 ");
         const scroller = document.querySelector(".chat-scroll");
         const deltas = [];
         let prev = performance.now();
@@ -432,6 +435,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
           sawSection24: document.body.textContent.includes("Stress Section 24"),
           vlistPresent: !!vlist,
           vrows,
+          sawLine10000,
           p50Ms: +deltas[Math.floor(deltas.length * 0.5)].toFixed(2),
           p95Ms: +deltas[Math.floor(deltas.length * 0.95)].toFixed(2),
           maxMs: +deltas[deltas.length - 1].toFixed(2),
@@ -446,6 +450,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
   const m = perfRes.result.value;
   assert.equal(m.sawSection24, true);
   assert.equal(m.vlistPresent, true, "Expanded 10k-line tool card must render inside .vlist");
+  assert.equal(m.sawLine10000, true, "Scrolling virtualized list to bottom must render line 10000");
   assert.ok(m.vrows > 0 && m.vrows < 120, `10,000-line tool card must virtualize rows, got ${m.vrows} DOM rows`);
   assert.ok(m.p95Ms < 30, `Scroll p95 must stay smooth (<30ms), got ${m.p95Ms}ms (p50=${m.p50Ms}ms, max=${m.maxMs}ms)`);
   assert.deepEqual(cdp.pageErrors, []);

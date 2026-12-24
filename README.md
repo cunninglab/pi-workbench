@@ -21,3 +21,11 @@ Transport-agnostic daily Agent Harness built on Pi `1.10.0`.
 Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Repeat `--allow-host` to add to comma-separated `SHE_PI_ALLOW_HOSTS`. Each browser origin must match the request host and port. Enable `--trust-proxy` or `SHE_PI_TRUST_PROXY=1` only when the proxy controls the forwarded protocol header.
 
 Pi exposes installed skills through `/skill:<name>`. For example, invoke the pstack why skill with `/skill:why PROBE` in Pi.
+
+## Calltrace
+
+By default, calltrace stores provider requests, response metadata and context edits in
+`~/.local/state/she-pi/traces/<session-id>/`. An explicit extension `runtimeDir` moves
+traces to its `traces/` subdirectory. Set `SHE_PI_TRACE_DIR` to override the location
+or `SHE_PI_TRACE=0` to disable recording. Images are replaced with hashes and sizes.
+Treat traces as sensitive because they retain prompt text and tool output even after edits.

@@ -1,3 +1,12 @@
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { isSessionId, resolveLiveSocketDir, type SessionId } from "../../protocol/src/index.ts";
+import { authenticated, defaultHost, generateToken, isAllowedHost, isAllowedOrigin,
+  matchesToken, readAsset } from "./security.ts";
+import { Registry, readArchivedHistory } from "./registry.ts";
+import { Spawner } from "./spawner.ts";
+
 export interface HeadlessSessionOptions {
   readonly modelRuntime?: unknown;
   readonly model?: unknown;
@@ -24,6 +33,172 @@ export interface HubServerHandle {
   close(): Promise<void>;
 }
 
-export async function createHubServer(_options: HubServerOptions = {}): Promise<HubServerHandle> {
-  throw new Error("NotImplemented: Milestone 2 pending Codex implementation");
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 32 * 1024 * 1024) throw new TypeError("Request too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+const defaultWeb = path.resolve(import.meta.dirname, "../../web/public");
+
+export async function createHubServer(options: HubServerOptions = {}): Promise<HubServerHandle> {
+  const host = options.host ?? defaultHost;
+  const token = options.token ?? generateToken();
+  // RFC 6265 cookie-octet, since the bootstrap cookie carries the token verbatim.
+  if (!/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/.test(token)) {
+    throw new TypeError("Invalid cookie token");
+  }
+  const registry = new Registry(options.runtimeDir ?? path.dirname(resolveLiveSocketDir()),
+    options.sessionsDir ?? path.join(os.homedir(), ".pi/agent/sessions"));
+  const spawner = new Spawner(registry, options);
+  const resuming = new Set<SessionId>();
+  const streams = new Set<ServerResponse>();
+  let port = options.port ?? 7420;
+
+  async function create(req: IncomingMessage, res: ServerResponse) {
+    const body = await readBody(req);
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new TypeError();
+    const { cwd, name, resumeSessionId: id } = body as Record<string, unknown>;
+    if ((name !== undefined && typeof name !== "string") ||
+        (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim()))) throw new TypeError();
+    if (id === undefined) {
+      if (typeof cwd !== "string") throw new TypeError();
+      const session = await spawner.spawn(path.resolve(cwd), name);
+      return json(res, 201, { session });
+    }
+    if (!isSessionId(id)) throw new TypeError();
+    if (resuming.has(id)) return json(res, 409, { error: "Session already starting" });
+    resuming.add(id);
+    try {
+      const archive = await registry.lookup(id);
+      if (!archive) return json(res, 404, { error: "Unknown session" });
+      if (archive.ownerKind !== "archived") return json(res, 409, { error: "Already live" });
+      const session = await spawner.spawn(archive.cwd, name, archive);
+      json(res, 201, { session });
+    } finally {
+      resuming.delete(id);
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    const { headers, method } = req;
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (!isAllowedHost(headers.host, host, port, options.allowHosts) ||
+        (["POST", "PUT", "DELETE", "PATCH"].includes(method ?? "") &&
+         !isAllowedOrigin(headers.origin, headers.host, options.allowHosts))) {
+      return json(res, 403, { error: "Forbidden" });
+    }
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (method === "GET" && url.pathname === "/" && matchesToken(url.searchParams.get("token"), token)) {
+      const secure = options.trustProxy && headers["x-forwarded-proto"] === "https";
+      res.writeHead(302, {
+        Location: "/",
+        "Set-Cookie": `she_pi_token=${token}; HttpOnly; SameSite=Strict; Path=/${secure ? "; Secure" : ""}`,
+      });
+      return res.end();
+    }
+    if (!authenticated(headers, token)) return json(res, 401, { error: "Unauthorized" });
+    const pathname = decodeURIComponent(url.pathname);
+    if (pathname === "/api/sessions") {
+      if (method === "GET") return json(res, 200, { sessions: await registry.list() });
+      if (method === "POST") return create(req, res);
+    }
+    const route = /^\/api\/sessions\/([^/]+)\/(history|commands|events)$/.exec(pathname);
+    const id = route?.[1];
+    const action = route?.[2];
+    if (isSessionId(id)) {
+      if (method === "POST" && action === "commands") {
+        const result = await registry.sendCommand(id, await readBody(req));
+        return json(res, result.status, result.body);
+      }
+      if (method === "GET" && action === "history") {
+        const session = await registry.lookup(id);
+        if (session) {
+          const messages = registry.live.get(id)?.messages ?? await readArchivedHistory(session.sessionFile);
+          return json(res, 200, { session, messages });
+        }
+      }
+      if (method === "GET" && action === "events") {
+        const cursor = Number(headers["last-event-id"] ?? url.searchParams.get("lastEventId") ?? 0);
+        if (!Number.isSafeInteger(cursor) || cursor < 0) throw new TypeError();
+        await registry.connect(id);
+        const owner = registry.live.get(id);
+        if (!owner) return json(res, 404, { error: "No live owner" });
+        if (res.destroyed) return;
+        res.writeHead(200, { "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" });
+        res.flushHeaders();
+        streams.add(res);
+        const keepAlive = setInterval(() => res.write(": keepalive\n\n"), 15000);
+        const unsubscribe = owner.subscribe(cursor, event => {
+          if (!event) res.end();
+          else res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);
+        });
+        const cleanup = () => {
+          clearInterval(keepAlive);
+          unsubscribe();
+          streams.delete(res);
+        };
+        req.once("close", cleanup);
+        res.once("close", cleanup);
+        return;
+      }
+    }
+    if (method === "GET" && !pathname.startsWith("/api/")) {
+      let asset = await readAsset(options.webDir ?? defaultWeb, pathname);
+      if (!asset && !options.webDir && ["/", "/app.js", "/md.js"].includes(pathname)) {
+        asset = await readAsset(path.join(import.meta.dirname, "fallback"), pathname);
+      }
+      if (asset) {
+        res.writeHead(200, { "Content-Type": asset.type });
+        return res.end(asset.body);
+      }
+    }
+    json(res, 404, { error: "Not found" });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch(error => {
+      if (res.headersSent) return res.destroy();
+      if (error instanceof SyntaxError || error instanceof TypeError || error instanceof URIError) {
+        return json(res, 400, { error: "Invalid request" });
+      }
+      json(res, 500, { error: "Hub operation failed" });
+    });
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing HTTP address");
+    port = address.port;
+  } catch (error) {
+    await registry.close();
+    throw error;
+  }
+
+  async function shutdown() {
+    const stopped = new Promise<void>(resolve => server.close(() => resolve()));
+    for (const stream of streams) stream.end();
+    server.closeAllConnections();
+    await Promise.all([stopped, registry.close(), spawner.close()]);
+  }
+  let closing: Promise<void> | undefined;
+  return { host, port, token, close: () => closing ??= shutdown() };
 }

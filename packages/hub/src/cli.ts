@@ -9,3 +9,6 @@ const allowHosts = (process.env.SHE_PI_ALLOW_HOSTS ?? "")
 
 const hub = await createHubServer({ host, port, allowHosts });
 console.log(`she-pi hub listening on http://${hub.host}:${hub.port}/?token=${hub.token}`);
+
+process.once("SIGINT", () => void hub.close());
+process.once("SIGTERM", () => void hub.close());

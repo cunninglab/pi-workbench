@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
+import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
   buildFreehandSystemPrompt, capture, hash, identity, parseTranscript, stitch, tail, TurnTelemetry,
@@ -12,6 +13,8 @@ import {
 export interface ShePiExtensionOptions {
   readonly transcriptPath?: string;
   readonly runtimeDir?: string;
+  readonly traceDir?: string;
+  readonly enableTrace?: boolean;
   readonly enableBridge?: boolean;
   readonly ownerKind?: SessionOwnerKind;
 }
@@ -50,6 +53,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     const owner: SessionOwner = { options: registration.options, start };
     let active = false;
+    let trace: CallTrace | undefined;
     let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
     let transcriptPath: string;
     let lastWrittenHash: string | undefined;
@@ -107,7 +111,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       } else {
         pi.appendEntry(overrideType, override);
       }
-      bridge?.emit({ kind: "context_edited", status: error === undefined ? "adopted" : "rejected",
+      const status = error === undefined ? "adopted" : "rejected";
+      trace?.edit(status, beforeEdit.length, messages.length, error === undefined ? undefined : "Provider rejected edit");
+      bridge?.emit({ kind: "context_edited", status,
         beforeLen: beforeEdit.length, afterLen: messages.length, messages: messages.filter(visible), note: diagnostic });
       beforeEdit = [];
     }
@@ -183,6 +189,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       await bridge?.close();
       const sm = ctx.sessionManager;
       const id = parseSessionId(sm.getSessionId());
+      trace = CallTrace.start(options, id);
       const runtime = options.runtimeDir ?? path.dirname(resolveLiveSocketDir());
       transcriptPath = options.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
@@ -248,6 +255,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           editPending = true;
         } catch (error) {
           note = `Transcript edit rejected. ${error instanceof Error ? error.message : String(error)}`;
+          trace?.edit("rejected", beforeLen, messages.length, note);
           bridge?.emit({ kind: "context_edited", beforeLen, afterLen: messages.length, status: "rejected", note });
         }
       }
@@ -259,9 +267,17 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     pi.on("before_provider_request", ({ payload }) => {
-      if (!active || !payload || typeof payload !== "object" || !("tools" in payload) || !Array.isArray(payload.tools)) return;
-      const tools = payload.tools.filter(tool => (tool?.function?.name ?? tool?.name) === "bash");
-      if (tools.length !== payload.tools.length) return { ...payload, tools };
+      if (!active) return;
+      let outgoing = payload;
+      if (payload && typeof payload === "object" && "tools" in payload && Array.isArray(payload.tools)) {
+        const tools = payload.tools.filter(tool => (tool?.function?.name ?? tool?.name) === "bash");
+        if (tools.length !== payload.tools.length) outgoing = { ...payload, tools };
+      }
+      trace?.request(outgoing);
+      if (outgoing !== payload) return outgoing;
+    });
+    pi.on("after_provider_response", ({ status, headers }) => {
+      if (active) trace?.response(status, headers);
     });
 
     pi.on("message_update", ({ message, assistantMessageEvent: event }) => {
@@ -271,6 +287,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
     });
     function complete(message: Extract<AgentMessage, { role: "assistant" }>) {
+      trace?.finish(message);
       if (message.errorMessage !== undefined || message.stopReason === "error" || message.stopReason === "aborted") {
         finishEdit(message.errorMessage || message.stopReason);
         return;
@@ -325,6 +342,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const sm: Manager = ctx.sessionManager;
       if (sm[ownerKey] === owner) delete sm[ownerKey];
       active = false;
+      trace = undefined;
       await bridge?.close();
       bridge = undefined;
     });

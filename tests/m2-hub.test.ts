@@ -1,0 +1,431 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
+import { createHubServer } from "../packages/hub/src/server.ts";
+
+const PI_DIST = "/home/agent/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist";
+const {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  ModelRuntime,
+} = await import(`${PI_DIST}/index.js`);
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+async function startMockOpenAI(replies: string[]) {
+  const captured: any[] = [];
+  let idx = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    captured.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    const text = replies[Math.min(idx, replies.length - 1)] ?? "ok";
+    idx += 1;
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const id = `chatcmpl-hub-${idx}`;
+    const send = (delta: any, finish_reason: string | null = null) => {
+      res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created: 1, model: "mock", choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+    };
+    send({ role: "assistant", content: text.slice(0, 6) });
+    send({ content: text.slice(6) });
+    send({}, "stop");
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const port = (server.address() as net.AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    captured,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function makeMockModel(baseUrl: string) {
+  return {
+    id: "mock-local",
+    name: "Mock Local",
+    api: "openai-completions",
+    provider: "mock-offline",
+    baseUrl,
+    reasoning: false,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000,
+    maxTokens: 4096,
+  };
+}
+
+async function createOfflineRuntime(baseUrl: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m2-rt-"));
+  const runtime = await ModelRuntime.create({
+    authPath: path.join(dir, "auth.json"),
+    modelsPath: path.join(dir, "models.json"),
+    modelsStorePath: path.join(dir, "models-store.json"),
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  runtime.registerProvider("mock-offline", {
+    baseUrl,
+    apiKey: "offline-key",
+    api: "openai-completions",
+    models: [
+      {
+        id: "mock-local",
+        name: "Mock Local",
+        reasoning: false,
+        input: ["text", "image"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 4096,
+      },
+    ],
+  });
+  return runtime;
+}
+
+function httpRequest(opts: http.RequestOptions, body?: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(opts, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c) => chunks.push(c as Buffer));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DNS-rebinding & Origin CSRF guards", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m2-sec-"));
+  const webDir = path.join(tmp, "web");
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><title>she-pi</title>");
+
+  const hub = await createHubServer({
+    host: "127.0.0.1",
+    port: 0,
+    runtimeDir: path.join(tmp, "rt"),
+    sessionsDir: path.join(tmp, "sessions"),
+    webDir,
+    token: "secret-test-token-123456",
+    allowHosts: ["hub.example.ts.net"],
+  });
+  t.after(() => hub.close());
+
+  assert.equal(hub.host, "127.0.0.1");
+
+  // Unauthenticated API -> 401
+  const r401 = await httpRequest({ host: "127.0.0.1", port: hub.port, path: "/api/sessions", method: "GET" });
+  assert.equal(r401.status, 401);
+
+  // Forged Host header (DNS rebinding) -> 403
+  const rHostBad = await httpRequest({
+    host: "127.0.0.1",
+    port: hub.port,
+    path: "/api/sessions",
+    method: "GET",
+    headers: { Host: "evil.attacker.invalid", Authorization: "Bearer secret-test-token-123456" },
+  });
+  assert.equal(rHostBad.status, 403);
+
+  // Explicitly allowed Host header -> 200
+  const rHostOk = await httpRequest({
+    host: "127.0.0.1",
+    port: hub.port,
+    path: "/api/sessions",
+    method: "GET",
+    headers: { Host: "hub.example.ts.net", Authorization: "Bearer secret-test-token-123456" },
+  });
+  assert.equal(rHostOk.status, 200);
+
+  // Bootstrap URL token exchanges for HttpOnly SameSite=Strict cookie and redirects
+  const rBoot = await httpRequest({
+    host: "127.0.0.1",
+    port: hub.port,
+    path: "/?token=secret-test-token-123456",
+    method: "GET",
+  });
+  assert.equal(rBoot.status, 302);
+  const setCookie = String(rBoot.headers["set-cookie"] ?? "");
+  assert.ok(setCookie.includes("HttpOnly"));
+  assert.ok(setCookie.includes("SameSite=Strict"));
+  const cookieHeader = setCookie.split(";")[0]!;
+
+  // Cookie authenticates API
+  const rCookieOk = await httpRequest({
+    host: "127.0.0.1",
+    port: hub.port,
+    path: "/api/sessions",
+    method: "GET",
+    headers: { Cookie: cookieHeader },
+  });
+  assert.equal(rCookieOk.status, 200);
+
+  // Cross-origin POST -> 403 CSRF guard
+  const rCsrf = await httpRequest(
+    {
+      host: "127.0.0.1",
+      port: hub.port,
+      path: "/api/sessions/does-not-exist/commands",
+      method: "POST",
+      headers: {
+        Cookie: cookieHeader,
+        Origin: "https://evil.example",
+        "Content-Type": "application/json",
+      },
+    },
+    JSON.stringify({ kind: "ping" }),
+  );
+  assert.equal(rCsrf.status, 403);
+});
+
+test("M2.2 live TUI socket discovery, bidirectional prompt+image proxy, and SSE Last-Event-ID resume", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m2-live-"));
+  const runtimeDir = path.join(tmp, "rt");
+  const sessionsDir = path.join(tmp, "sessions");
+  const webDir = path.join(tmp, "web");
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><title>she-pi</title>");
+
+  const mock = await startMockOpenAI(["Hub proxied reply 1", "Hub proxied reply 2"]);
+  t.after(() => mock.close());
+  const runtime = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory();
+  const loader = new DefaultResourceLoader({
+    cwd: tmp,
+    agentDir: path.join(tmp, "empty-agent"),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(tmp, "transcript.json"),
+        runtimeDir,
+        enableBridge: true,
+        ownerKind: "tui-attached",
+      }),
+    ],
+  });
+  await loader.reload();
+
+  const sm = SessionManager.create(tmp, sessionsDir);
+  const { session } = await createAgentSession({
+    cwd: tmp,
+    agentDir: path.join(tmp, "empty-agent"),
+    modelRuntime: runtime,
+    model: makeMockModel(mock.url),
+    tools: ["bash"],
+    resourceLoader: loader,
+    settingsManager,
+    sessionManager: sm,
+  });
+  await session.bindExtensions({});
+  t.after(() => session.dispose());
+
+  const hub = await createHubServer({
+    host: "127.0.0.1",
+    port: 0,
+    runtimeDir,
+    sessionsDir,
+    webDir,
+    token: "hub-tok-live",
+  });
+  t.after(() => hub.close());
+
+  const authHeaders = { Authorization: "Bearer hub-tok-live" };
+  const listRes = await httpRequest({ host: "127.0.0.1", port: hub.port, path: "/api/sessions", method: "GET", headers: authHeaders });
+  assert.equal(listRes.status, 200);
+  const listed = JSON.parse(listRes.body);
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].ownerKind, "tui-attached");
+  const sessionId = listed.sessions[0].id as string;
+
+  // Subscribe to SSE and collect events until assistant message_sealed arrives
+  const sseEvents: Array<{ id: number; data: any }> = [];
+  const sseDone = new Promise<void>((resolve, reject) => {
+    const req = http.request(
+      { host: "127.0.0.1", port: hub.port, path: `/api/sessions/${sessionId}/events`, method: "GET", headers: authHeaders },
+      (res) => {
+        assert.equal(res.statusCode, 200);
+        let buf = "";
+        res.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          let split = buf.indexOf("\n\n");
+          while (split !== -1) {
+            const frame = buf.slice(0, split);
+            buf = buf.slice(split + 2);
+            const idLine = frame.split("\n").find((l) => l.startsWith("id:"));
+            const dataLine = frame.split("\n").find((l) => l.startsWith("data:"));
+            if (dataLine) {
+              const ev = JSON.parse(dataLine.slice(5).trim());
+              const id = idLine ? Number(idLine.slice(3).trim()) : Number(ev.seq ?? 0);
+              sseEvents.push({ id, data: ev });
+              if (ev.kind === "message_sealed" && ev.role === "assistant") {
+                req.destroy();
+                resolve();
+              }
+            }
+            split = buf.indexOf("\n\n");
+          }
+        });
+      },
+    );
+    req.on("error", (err: any) => {
+      if (err.code !== "ECONNRESET") reject(err);
+    });
+    req.end();
+  });
+
+  // Give SSE a brief tick to attach, then POST prompt + image command
+  await new Promise((r) => setTimeout(r, 50));
+  const cmdRes = await httpRequest(
+    {
+      host: "127.0.0.1",
+      port: hub.port,
+      path: `/api/sessions/${sessionId}/commands`,
+      method: "POST",
+      headers: { ...authHeaders, "Content-Type": "application/json" },
+    },
+    JSON.stringify({
+      kind: "prompt",
+      text: "Hello through Hub",
+      images: [{ mimeType: "image/png", dataBase64: TINY_PNG_BASE64, name: "pic.png" }],
+    }),
+  );
+  assert.equal(cmdRes.status, 202);
+  await sseDone;
+
+  assert.ok(sseEvents.some((e) => e.data.kind === "snapshot"));
+  assert.ok(sseEvents.some((e) => e.data.kind === "message_sealed" && e.data.role === "assistant"));
+  const sentHasImg = mock.captured[0].messages.some(
+    (m: any) => Array.isArray(m.content) && m.content.some((p: any) => p.type === "image_url"),
+  );
+  assert.equal(sentHasImg, true);
+
+  // Verify Last-Event-ID replays strictly events after cursor without duplicating earlier IDs
+  const firstId = sseEvents[0]!.id;
+  const replayed: number[] = [];
+  await new Promise<void>((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: hub.port,
+        path: `/api/sessions/${sessionId}/events`,
+        method: "GET",
+        headers: { ...authHeaders, "Last-Event-ID": String(firstId) },
+      },
+      (res) => {
+        let buf = "";
+        const timer = setTimeout(() => {
+          req.destroy();
+          resolve();
+        }, 250);
+        res.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          let split = buf.indexOf("\n\n");
+          while (split !== -1) {
+            const frame = buf.slice(0, split);
+            buf = buf.slice(split + 2);
+            const idLine = frame.split("\n").find((l) => l.startsWith("id:"));
+            if (idLine) replayed.push(Number(idLine.slice(3).trim()));
+            split = buf.indexOf("\n\n");
+          }
+        });
+        res.on("end", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      },
+    );
+    req.on("error", (err: any) => {
+      if (err.code !== "ECONNRESET") reject(err);
+    });
+    req.end();
+  });
+
+  assert.ok(replayed.length >= 1, "Expected buffered events to replay after Last-Event-ID");
+  assert.ok(replayed.every((id) => id > firstId), `Expected all replayed IDs > ${firstId}, got ${JSON.stringify(replayed)}`);
+});
+
+test("M2.3 archived session indexing and on-demand headless session spawn via POST /api/sessions", async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m2-spawn-"));
+  const runtimeDir = path.join(tmp, "rt");
+  const sessionsDir = path.join(tmp, "sessions");
+  const webDir = path.join(tmp, "web");
+  fs.mkdirSync(webDir, { recursive: true });
+  fs.writeFileSync(path.join(webDir, "index.html"), "<!doctype html><title>she-pi</title>");
+
+  // Create an archived session on disk first
+  const archivedSm = SessionManager.create(tmp, sessionsDir);
+  archivedSm.appendMessage({ role: "user", content: [{ type: "text", text: "Archived hello" }], timestamp: Date.now() });
+  const archivedId = archivedSm.getSessionId();
+
+  const mock = await startMockOpenAI(["Headless spawned reply"]);
+  t.after(() => mock.close());
+  const runtime = await createOfflineRuntime(mock.url);
+
+  const hub = await createHubServer({
+    host: "127.0.0.1",
+    port: 0,
+    runtimeDir,
+    sessionsDir,
+    webDir,
+    token: "hub-tok-spawn",
+    headlessSessionOptions: {
+      modelRuntime: runtime,
+      model: makeMockModel(mock.url),
+      agentDir: path.join(tmp, "empty-agent"),
+      noExternalResources: true,
+    },
+  });
+  t.after(() => hub.close());
+
+  const authHeaders = { Authorization: "Bearer hub-tok-spawn", "Content-Type": "application/json" };
+
+  // Archived session appears in list and history endpoint returns its message
+  const list1 = JSON.parse((await httpRequest({ host: "127.0.0.1", port: hub.port, path: "/api/sessions", method: "GET", headers: authHeaders })).body);
+  const arch = list1.sessions.find((s: any) => s.id === archivedId);
+  assert.ok(arch, "Archived JSONL session should be indexed");
+  assert.equal(arch.ownerKind, "archived");
+
+  const histRes = await httpRequest({ host: "127.0.0.1", port: hub.port, path: `/api/sessions/${archivedId}/history`, method: "GET", headers: authHeaders });
+  assert.equal(histRes.status, 200);
+  assert.ok(histRes.body.includes("Archived hello"));
+
+  // Spawn a brand-new headless session via POST /api/sessions
+  const createRes = await httpRequest(
+    { host: "127.0.0.1", port: hub.port, path: "/api/sessions", method: "POST", headers: authHeaders },
+    JSON.stringify({ cwd: tmp, name: "mobile-spawned" }),
+  );
+  assert.equal(createRes.status, 201);
+  const created = JSON.parse(createRes.body);
+  assert.equal(created.session.ownerKind, "hub-headless");
+  assert.equal(created.session.name, "mobile-spawned");
+
+  // Send a prompt to the spawned headless session and verify provider receives it
+  const cmdRes = await httpRequest(
+    { host: "127.0.0.1", port: hub.port, path: `/api/sessions/${created.session.id}/commands`, method: "POST", headers: authHeaders },
+    JSON.stringify({ kind: "prompt", text: "Ping headless worker" }),
+  );
+  assert.equal(cmdRes.status, 202);
+
+  // Poll until mock receives the request
+  const deadline = Date.now() + 5000;
+  while (mock.captured.length === 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.equal(mock.captured.length, 1);
+  assert.ok(JSON.stringify(mock.captured[0].messages).includes("Ping headless worker"));
+});

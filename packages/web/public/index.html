@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0d1117">
+  <title>she-pi</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/md.js"></script>
+  <script defer src="/vlist.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <button class="mobile-menu-toggle mobile-only" aria-label="Sessions" aria-controls="sidebar" aria-expanded="false">☰</button>
+    <h1>she-pi</h1>
+    <span id="status" class="status-dot offline" role="status"></span>
+    <span class="spacer"></span>
+    <input id="model" list="models" aria-label="Model" placeholder="provider/model" style="min-width:0" disabled>
+    <datalist id="models"></datalist>
+    <select id="thinking" aria-label="Thinking level" disabled>
+      <option>off</option><option>minimal</option><option>low</option><option>medium</option>
+      <option>high</option><option>xhigh</option><option>max</option>
+    </select>
+    <button class="desktop-only" id="new-session">New Session</button>
+    <button class="desktop-only abort" disabled>Abort</button>
+  </header>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <strong>Sessions</strong>
+        <button id="new-mobile" class="mobile-only">New</button>
+        <button id="close" class="mobile-only" aria-label="Close sessions">×</button>
+      </div>
+      <form id="create" hidden style="padding:var(--space-3)">
+        <label>Working directory <input name="cwd" required style="width:100%"></label>
+        <label>Name (optional) <input name="name" style="width:100%"></label>
+        <button>New Session</button>
+        <button type="button" id="cancel">Cancel</button>
+      </form>
+      <nav class="session-list" aria-label="Sessions"></nav>
+    </aside>
+    <div class="sidebar-backdrop"></div>
+    <main class="chat-stage">
+      <div class="banner" role="status" hidden></div>
+      <div class="chat-scroll">
+        <div class="messages"></div>
+      </div>
+      <div class="composer-dock">
+        <button id="resume" hidden>Resume Session</button>
+        <form class="composer">
+          <div class="image-previews"></div>
+          <textarea rows="2" placeholder="Message the agent" aria-label="Message" disabled></textarea>
+          <div class="composer-actions" style="flex-wrap:wrap">
+            <input hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple>
+            <button type="button" id="attach" aria-label="Attach images" disabled>+</button>
+            <span class="spacer"></span>
+            <button type="button" class="abort" disabled>Abort</button>
+            <button type="button" id="steer" disabled>Steer</button>
+            <button type="submit" class="primary" disabled>Send</button>
+          </div>
+        </form>
+      </div>
+    </main>
+    <aside class="outline-rail">
+      <div class="outline-header">Outline</div>
+      <nav class="outline-list" aria-label="Message headings"></nav>
+    </aside>
+  </div>
+</body>
+</html>

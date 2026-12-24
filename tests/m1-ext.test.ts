@@ -5,16 +5,17 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
 
-const PI_DIST = "/home/agent/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist";
 const {
   createAgentSession,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   ModelRuntime,
-} = await import(`${PI_DIST}/index.js`);
+} = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
 
 interface ScriptedTurn {
   text?: string;
@@ -145,10 +146,11 @@ test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-realplug-"));
   const runtimeDir = path.join(workDir, "rt");
 
-  const settingsManager = SettingsManager.create(workDir, "/home/agent/.pi/agent");
+  const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
+  const settingsManager = SettingsManager.create(workDir, agentDir);
   const loader = new DefaultResourceLoader({
     cwd: workDir,
-    agentDir: "/home/agent/.pi/agent",
+    agentDir,
     settingsManager,
     extensionFactories: [
       createShePiExtension({
@@ -162,7 +164,7 @@ test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
 
   const { session, extensionsResult } = await createAgentSession({
     cwd: workDir,
-    agentDir: "/home/agent/.pi/agent",
+    agentDir,
     modelRuntime: runtime,
     model: makeMockModel(mock.url),
     tools: ["bash"],
@@ -210,7 +212,7 @@ arr.push({
   role: "user",
   content: [
     { type: "text", text: "Inspect attached local image" },
-    { type: "image_file", path: ${JSON.stringify(samplePng)} }
+    { type: "image_file", path: "sample.png" }
   ],
   timestamp: Date.now()
 });
@@ -393,6 +395,7 @@ test("M1.3 live Unix socket bridge streams NDJSON events and accepts prompt + im
   await session.bindExtensions({});
 
   const liveDir = path.join(runtimeDir, "live");
+  assert.equal(fs.lstatSync(liveDir).mode & 0o777, 0o700);
   const sockets = fs.readdirSync(liveDir).filter((f) => f.endsWith(".sock"));
   assert.equal(sockets.length, 1, "Expected one live Unix socket published");
   const sockPath = path.join(liveDir, sockets[0]!);
@@ -437,6 +440,7 @@ test("M1.3 live Unix socket bridge streams NDJSON events and accepts prompt + im
 
   await gotDone;
   client.end();
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 
   assert.ok(received.some((e) => e.kind === "snapshot"), "Bridge must send initial snapshot on connect");
   assert.ok(

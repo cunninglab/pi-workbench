@@ -63,6 +63,8 @@ export type HubEvent =
       readonly seq: number;
       readonly messageId: string;
       readonly role: string;
+      readonly toolName?: string;
+      readonly toolCallId?: string;
       readonly content: readonly unknown[];
       readonly timestamp: number;
     }
@@ -95,6 +97,7 @@ export type HubEvent =
       readonly afterLen: number;
       readonly status: "adopted" | "rejected";
       readonly note?: string;
+      readonly messages?: readonly unknown[];
     }
   | {
       readonly kind: "status";

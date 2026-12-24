@@ -34,7 +34,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 SRC="$REPO_ROOT/packages/pi-freehand-ext/src/index.ts"
 
-PI_AGENT_DIR="${PI_AGENT_DIR:-$HOME/.pi/agent}"
+PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-${PI_AGENT_DIR:-$HOME/.pi/agent}}"
 DEST_DIR="$PI_AGENT_DIR/extensions/she-pi-freehand"
 DEST="$DEST_DIR/index.ts"
 SETTINGS="$PI_AGENT_DIR/settings.json"
@@ -46,7 +46,7 @@ fi
 
 if [[ ! -d "$PI_AGENT_DIR" ]]; then
   echo "error: Pi agent directory not found: $PI_AGENT_DIR" >&2
-  echo "       Install/run pi first, or set PI_AGENT_DIR." >&2
+  echo "       Install/run pi first, or set PI_CODING_AGENT_DIR." >&2
   exit 1
 fi
 

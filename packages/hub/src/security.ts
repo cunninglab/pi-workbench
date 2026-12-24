@@ -8,30 +8,40 @@ export function generateToken(): string {
   return randomBytes(32).toString("hex");
 }
 
-function hostname(authority: string | undefined): string | undefined {
-  const match = /^(\[[a-f0-9:]+\]|[a-z0-9._-]+)(?::(\d{1,5}))?$/i.exec(authority ?? "");
-  if (!match || Number(match[2]) > 65535) return;
-  return match[1]?.toLowerCase();
-}
-
-function listed(name: string, hosts: readonly string[]): boolean {
-  return hosts.some(host => hostname(host) === name);
+function authority(value: string | undefined, defaultPort: number) {
+  const match = /^(\[[a-f0-9:]+\]|[a-z0-9._-]+)(?::(\d{1,5}))?$/i.exec(value ?? "");
+  if (!match) return;
+  const port = match[2] === undefined ? defaultPort : Number(match[2]);
+  if (port > 65535) return;
+  return { name: match[1]!.toLowerCase(), port };
 }
 
 export function isAllowedHost(header: string | undefined, boundHost: string, _boundPort: number,
-  allowHosts: readonly string[] = []): boolean {
-  const name = hostname(header);
-  const bound = boundHost.includes(":") && !boundHost.startsWith("[") ? `[${boundHost}]` : boundHost;
-  // Forwarded and SSH connections may use a different external port.
-  return !!name && listed(name, [defaultHost, "localhost", "[::1]", bound, ...allowHosts]);
+  allowHosts: readonly string[] = [], defaultPort = 80): boolean {
+  const host = authority(header, defaultPort);
+  if (!host) return false;
+  const bound = boundHost.includes(":") && !boundHost.startsWith("[") ? '[' + boundHost + ']' : boundHost;
+  // SSH forwarding may expose a different external port. Honor explicit port restrictions.
+  return [defaultHost, "localhost", "[::1]", bound, ...allowHosts].some(entry => {
+    const allowed = authority(entry, host.port);
+    return allowed?.name === host.name && allowed.port === host.port;
+  });
 }
 
 export function isAllowedOrigin(origin: string | undefined, host: string | undefined,
-  allowHosts: readonly string[] = []): boolean {
+  allowHosts: readonly string[] = [], trustProxy = false, forwardedProto?: string | string[]): boolean {
   if (origin === undefined) return true;
-  const authority = /^https?:\/\/([^/]+)\/?$/i.exec(origin)?.[1];
-  const name = hostname(authority);
-  return !!name && (name === hostname(host) || listed(name, allowHosts));
+  const secure = trustProxy && forwardedProto === "https";
+  const match = /^(https?):\/\/([^/]+)\/?$/i.exec(origin);
+  if (match?.[1]?.toLowerCase() !== (secure ? "https" : "http")) return false;
+  const defaultPort = secure ? 443 : 80;
+  const source = authority(match[2], defaultPort);
+  const target = authority(host, defaultPort);
+  if (!source || source.port !== target?.port) return false;
+  return source.name === target.name || allowHosts.some(entry => {
+    const allowed = authority(entry, defaultPort);
+    return allowed?.name === source.name && allowed.port === source.port;
+  });
 }
 
 export function matchesToken(candidate: string | null | undefined, token: string): boolean {
@@ -62,6 +72,7 @@ export async function readAsset(webDir: string, pathname: string) {
     if (relative.startsWith("..") || path.isAbsolute(relative) || !(await stat(target)).isFile()) return;
     return { body: await readFile(target), type: mime.get(path.extname(file)) ?? "application/octet-stream" };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
   }
 }

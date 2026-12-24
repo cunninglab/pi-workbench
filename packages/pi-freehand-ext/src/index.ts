@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
 import { startBridge } from "./bridge.ts";
 import { buildFreehandSystemPrompt, validateAndNormalizeTranscript } from "./transcript.ts";
@@ -54,6 +54,31 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let messages: AgentMessage[] = [];
     const toolOutput = new Map<string, string>();
 
+    function reload(ctx: ExtensionContext) {
+      lastWrittenHash = undefined;
+      toolOutput.clear();
+      const sm = ctx.sessionManager;
+      const saved = sm.getBranch().findLast(entry => entry.type === "custom" && entry.customType === overrideType);
+      override = saved?.type === "custom" ? saved.data as Transcript : undefined;
+      const raw = sm.buildSessionProjection().messages;
+      if (override && raw.length < override.syncedRawCount) override = undefined;
+      messages = stitch(raw, override);
+      syncedRawCount = raw.length;
+    }
+
+    function resync(ctx: ExtensionContext) {
+      const beforeLen = messages.length;
+      reload(ctx);
+      bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages });
+    }
+    pi.on("session_tree", (_, ctx) => resync(ctx));
+    pi.on("session_compact", (_, ctx) => resync(ctx));
+
+    function status(ctx: ExtensionContext, isStreaming = !ctx.isIdle()) {
+      bridge?.emit({ kind: "status", isStreaming, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "",
+        thinkingLevel: pi.getThinkingLevel() });
+    }
+
     pi.on("session_start", async (_, ctx) => {
       pi.setActiveTools(["bash"]);
       await bridge?.close();
@@ -62,13 +87,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const runtime = options.runtimeDir ?? path.dirname(resolveLiveSocketDir());
       transcriptPath = options.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
-      lastWrittenHash = undefined;
-      toolOutput.clear();
-      const saved = sm.getBranch().findLast(entry => entry.type === "custom" && entry.customType === overrideType);
-      override = saved?.type === "custom" ? saved.data as Transcript : undefined;
-      const raw = sm.buildSessionProjection().messages;
-      messages = stitch(raw, override);
-      syncedRawCount = raw.length;
+      reload(ctx);
 
       if (options.enableBridge === false) return;
       bridge = await startBridge({
@@ -92,8 +111,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         async onSetModel(provider, modelId) {
           const model = ctx.modelRegistry.find(provider, modelId);
           if (!model || !await pi.setModel(model)) throw new Error(`Cannot select model ${provider}/${modelId}`);
+          status(ctx);
         },
-        onSetThinkingLevel: level => pi.setThinkingLevel(level),
+        onSetThinkingLevel(level) {
+          pi.setThinkingLevel(level);
+          status(ctx);
+        },
       });
     });
 
@@ -103,7 +126,11 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     // Only context writes the file. A bash edit can arrive before the turn ends.
-    pi.on("context", ({ messages: raw }) => {
+    pi.on("context", ({ messages: raw }, ctx) => {
+      if (override && raw.length < override.syncedRawCount) {
+        override = undefined;
+        lastWrittenHash = undefined;
+      }
       const previousCount = syncedRawCount;
       messages = stitch(raw, override);
       syncedRawCount = raw.length;
@@ -113,7 +140,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (disk !== undefined && hash(disk) !== lastWrittenHash) {
         const beforeLen = messages.length;
         try {
-          messages = validateAndNormalizeTranscript(parseTranscript(disk).concat(raw.slice(previousCount)));
+          messages = validateAndNormalizeTranscript(parseTranscript(disk).concat(raw.slice(previousCount)), ctx.cwd);
         } catch (error) {
           note = `Transcript edit rejected. ${error instanceof Error ? error.message : String(error)}`;
         }
@@ -122,7 +149,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           pi.appendEntry(overrideType, override);
         }
         bridge?.emit({ kind: "context_edited", beforeLen, afterLen: messages.length,
-          status: note ? "rejected" : "adopted", note });
+          status: note ? "rejected" : "adopted", note, messages: note ? undefined : messages });
       }
       const text = JSON.stringify(messages, null, 2);
       fs.writeFileSync(transcriptPath, text, { mode: 0o600 });
@@ -149,6 +176,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const content = "content" in message ? message.content : [];
       bridge.emit({ kind: "message_sealed", messageId: String(message.timestamp),
         role: message.role, timestamp: message.timestamp,
+        toolName: "toolName" in message ? message.toolName : undefined,
+        toolCallId: "toolCallId" in message ? message.toolCallId : undefined,
         content: typeof content === "string" ? [{ type: "text", text: content }] : content });
     });
     pi.on("tool_execution_start", ({ toolCallId, toolName, args }) => {
@@ -169,12 +198,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         totalLines: result.details?.truncation?.totalLines ?? (text ? text.trimEnd().split("\n").length : 0),
         preview: text.slice(0, 500) });
     });
-    pi.on("agent_start", (_, ctx) => {
-      bridge?.emit({ kind: "status", isStreaming: true, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", thinkingLevel: pi.getThinkingLevel() });
-    });
-    pi.on("agent_end", (_, ctx) => {
-      bridge?.emit({ kind: "status", isStreaming: false, model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", thinkingLevel: pi.getThinkingLevel() });
-    });
+    pi.on("agent_start", (_, ctx) => status(ctx, true));
+    pi.on("agent_end", (_, ctx) => status(ctx, false));
     pi.on("session_shutdown", async () => {
       await bridge?.close();
       bridge = undefined;

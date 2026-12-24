@@ -33,6 +33,8 @@ WorkingDirectory=%h/she-pi
 Environment=SHE_PI_HOST=127.0.0.1
 Environment=SHE_PI_PORT=7420
 # Environment=SHE_PI_ALLOW_HOSTS=my-host.tailnet-name.ts.net
+# Enable only behind a trusted proxy that overwrites X-Forwarded-Proto and preserves Host.
+# Environment=SHE_PI_TRUST_PROXY=1
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/env node packages/hub/src/cli.ts
 Restart=on-failure

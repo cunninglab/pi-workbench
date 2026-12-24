@@ -1,3 +1,4 @@
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { parseSessionId, type SessionDescriptor } from "../../protocol/src/index
 import type { Registry } from "./registry.ts";
 import type { HubServerOptions } from "./server.ts";
 
-function resolvePiCodingAgentDist(): string {
+export function resolvePiCodingAgentDist(): string {
   if (process.env.SHE_PI_PI_DIST) return process.env.SHE_PI_PI_DIST;
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
   const verFile = path.join(agentDir, "install", "current-version");
@@ -19,7 +20,8 @@ function resolvePiCodingAgentDist(): string {
   }
   const releasesDir = path.join(agentDir, "install", "releases");
   if (fs.existsSync(releasesDir)) {
-    const versions = fs.readdirSync(releasesDir).sort().reverse();
+    const versions = fs.readdirSync(releasesDir).sort((a, b) =>
+      b.localeCompare(a, "en", { numeric: true }));
     for (const v of versions) {
       const candidate = path.join(releasesDir, v, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "index.js");
       if (fs.existsSync(candidate)) return candidate;
@@ -28,16 +30,13 @@ function resolvePiCodingAgentDist(): string {
   throw new Error("Could not locate @earendil-works/pi-coding-agent; set SHE_PI_PI_DIST or install Pi.");
 }
 
-const piSdk: any = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
-const { createAgentSession, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = piSdk;
-
-async function dispose(session: any) {
+async function dispose(session: AgentSession) {
   try {
     await session.abort();
   } finally {
     // Pi's dispose() alone does not invoke the bridge's session_shutdown handler.
     try {
-      await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+      await session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" });
     } finally {
       session.dispose();
     }
@@ -45,7 +44,7 @@ async function dispose(session: any) {
 }
 
 export class Spawner {
-  private sessions = new Set<any>();
+  private sessions = new Set<AgentSession>();
   private starting = new Set<Promise<SessionDescriptor>>();
   private registry: Registry;
   private options: HubServerOptions;
@@ -69,6 +68,9 @@ export class Spawner {
 
   private async start(cwd: string, name?: string, archive?: SessionDescriptor) {
     if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) throw new TypeError("Invalid cwd");
+    const sdk: typeof import("@earendil-works/pi-coding-agent") =
+      await import(pathToFileURL(resolvePiCodingAgentDist()).href);
+    const { createAgentSession, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = sdk;
     const config = this.options.headlessSessionOptions ?? {};
     const agentDir = config.agentDir ?? getAgentDir();
     const offline = config.noExternalResources;
@@ -98,6 +100,12 @@ export class Spawner {
       modelRuntime,
       model: config.model,
     });
+    const originalDispose = session.dispose.bind(session);
+    session.dispose = () => {
+      this.sessions.delete(session);
+      originalDispose();
+    };
+    this.sessions.add(session);
     try {
       let failed = false;
       await session.bindExtensions({ onError: () => { failed = true; } });
@@ -108,7 +116,6 @@ export class Spawner {
       if (descriptor?.ownerKind !== "hub-headless" || descriptor.pid !== process.pid) {
         throw new Error("Headless bridge unavailable");
       }
-      this.sessions.add(session);
       return descriptor;
     } catch (error) {
       await dispose(session);

@@ -9,6 +9,7 @@
   const create = $("#create");
   const banner = $(".banner");
   const sessions = new Map();
+  const catalog = new Set();
   const drafts = new Map();
   let view;
   let headingId = 0;
@@ -60,7 +61,7 @@
   function sessionList() {
     const nav = $(".session-list");
     nav.replaceChildren();
-    const models = new Set();
+    const models = new Set(catalog);
     for (const session of sessions.values()) {
       const button = element("button", "session-item");
       button.classList.toggle("active", session === view?.session);
@@ -151,7 +152,7 @@
   }
 
   function seal(message) {
-    if (!message || typeof message.role !== "string") return;
+    if (!message || typeof message.role !== "string" || message.role === "system") return;
     const streaming = message.role === "assistant" && view.active?.id === message.messageId && view.active;
     const target = streaming || turn(message.role);
     if (target === view.active) {
@@ -159,10 +160,17 @@
       view.active = null;
     }
     const parts = Array.isArray(message.content) ? message.content : [{ type: "text", text: message.content ?? "" }];
+    if (message.role === "assistant") {
+      for (const part of parts) {
+        if (part?.type === "toolCall" && typeof part.arguments?.command === "string") {
+          view.toolCommands.set(part.id, part.arguments.command);
+        }
+      }
+    }
     if (message.role === "toolResult") {
       // Pi also seals tool output as a message. Keep large logs out of the prose renderer.
       const output = parts.filter(p => p?.type === "text").map(p => p.text).join("\n");
-      const tool = view.completed.get(message.toolCallId) || toolCard(message.toolName || "Tool", "", target.say);
+      const tool = view.completed.get(message.toolCallId) || toolCard(message.toolName || "Tool", view.toolCommands.get(message.toolCallId) || "", target.say);
       view.completed.delete(message.toolCallId);
       if (output && (!tool.lines.length || tool.previewOnly)) {
         tool.lines.length = 0;
@@ -235,11 +243,18 @@
     switch (event.kind) {
       case "snapshot":
         Object.assign(view.session, event.session);
+        view.toolCommands = new Map(Object.entries(event.toolCommands ?? {}));
         replaceHistory(event.messages);
+        if (event.inFlight?.text || event.inFlight?.thinking) {
+          const { messageId, text, thinking } = event.inFlight;
+          delta({ messageId, channel: "thinking", delta: thinking });
+          delta({ messageId, channel: "text", delta: text });
+        }
         controls();
         sessionList();
         break;
       case "status":
+        notice();
         Object.assign(view.session, { model: event.model, thinkingLevel: event.thinkingLevel, isStreaming: event.isStreaming });
         controls();
         sessionList();
@@ -247,6 +262,7 @@
       case "message_delta": delta(event); break;
       case "message_sealed": seal(event); break;
       case "tool_start":
+        view.toolCommands.set(event.toolCallId, event.command);
         view.tools.set(event.toolCallId, toolCard(event.toolName, event.command));
         break;
       case "tool_delta":
@@ -268,7 +284,10 @@
         messages.append(element("small", "banner " + (event.status === "adopted" ? "info" : "warning"),
           `Context edit ${event.status} (${event.beforeLen} → ${event.afterLen}) ${event.note || ""}`));
         break;
-      case "error": notice(event.message); break;
+      case "error":
+        $("#model").value = view.session.model;
+        notice(event.message);
+        break;
     }
     if (bottom) scroll.scrollTop = scroll.scrollHeight;
   }
@@ -291,8 +310,23 @@
         notice(error.message);
       }
     };
-    source.onerror = () => {
+    source.onerror = async () => {
       source.close();
+      if (view !== current) return;
+      try {
+        const data = await api("");
+        if (view !== current) return;
+        const session = data.sessions.find(item => item.id === current.session.id);
+        if (!session || session.ownerKind === "archived") {
+          Object.assign(current.session, session ?? { ownerKind: "archived", isStreaming: false });
+          sessions.set(current.session.id, current.session);
+          current.archived = true;
+          notice();
+          controls();
+          sessionList();
+          return;
+        }
+      } catch { /* A network failure leaves ownership unknown. Retry below. */ }
       if (view !== current) return;
       notice("Connection lost. Reconnecting…", "warning");
       current.retry = setTimeout(() => connect(current), 1500);
@@ -313,7 +347,7 @@
     const draft = drafts.get(session.id) || { text: "", images: [], reading: 0, sending: false };
     drafts.set(session.id, draft);
     const current = view = { session, draft, archived: state(session) === "archived",
-      path: encodeURIComponent(session.id), tools: new Map(), completed: new Map(), lastSeq: 0 };
+      path: encodeURIComponent(session.id), tools: new Map(), toolCommands: new Map(), completed: new Map(), lastSeq: 0 };
     input.value = draft.text;
     previews();
     controls();
@@ -367,7 +401,10 @@
       await api("/" + current.path + "/commands", body);
       return true;
     } catch (error) {
-      if (current === view) notice(error.message);
+      if (current === view) {
+        if (body.kind === "set_model") $("#model").value = current.session.model;
+        notice(error.message);
+      }
       return false;
     }
   }
@@ -472,6 +509,11 @@
       composer.requestSubmit();
     }
   };
+
+  fetch("/api/models").then(response => response.json()).then(data => {
+    for (const name of data.models ?? []) catalog.add(name);
+    sessionList();
+  }).catch(() => { /* Session models remain available offline. */ });
 
   api("").then(data => {
     for (const session of data.sessions) sessions.set(session.id, session);

@@ -30,6 +30,17 @@ export function resolvePiCodingAgentDist(): string {
   throw new Error("Could not locate @earendil-works/pi-coding-agent; set SHE_PI_PI_DIST or install Pi.");
 }
 
+async function offlineRuntime(agentDir: string) {
+  const { ModelRuntime }: typeof import("@earendil-works/pi-coding-agent") =
+    await import(pathToFileURL(resolvePiCodingAgentDist()).href);
+  return ModelRuntime.create({
+    authPath: path.join(agentDir, "auth.json"),
+    modelsPath: path.join(agentDir, "models.json"),
+    modelsStorePath: path.join(agentDir, "models-store.json"),
+    allowModelNetwork: false, refreshOnCreate: false,
+  });
+}
+
 async function dispose(session: AgentSession) {
   try {
     await session.abort();
@@ -55,6 +66,11 @@ export class Spawner {
     this.options = options;
   }
 
+  async availableModels(agentDir: string) {
+    const runtime = this.options.headlessSessionOptions?.modelRuntime ?? await offlineRuntime(agentDir);
+    return runtime.getAvailable();
+  }
+
   async spawn(cwd: string, name?: string, archive?: SessionDescriptor) {
     if (this.closed) throw new Error("Hub closed");
     const pending = this.start(cwd, name, archive);
@@ -70,7 +86,7 @@ export class Spawner {
     if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) throw new TypeError("Invalid cwd");
     const sdk: typeof import("@earendil-works/pi-coding-agent") =
       await import(pathToFileURL(resolvePiCodingAgentDist()).href);
-    const { createAgentSession, DefaultResourceLoader, getAgentDir, ModelRuntime, SessionManager, SettingsManager } = sdk;
+    const { createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager } = sdk;
     const config = this.options.headlessSessionOptions ?? {};
     const agentDir = config.agentDir ?? getAgentDir();
     const offline = config.noExternalResources;
@@ -89,12 +105,7 @@ export class Spawner {
       : SessionManager.create(cwd, this.options.sessionsDir);
     if (name) sessionManager.appendSessionInfo(name);
     const modelRuntime = config.modelRuntime ??
-      (offline ? await ModelRuntime.create({
-        authPath: path.join(agentDir, "auth.json"),
-        modelsPath: path.join(agentDir, "models.json"),
-        modelsStorePath: path.join(agentDir, "models-store.json"),
-        allowModelNetwork: false, refreshOnCreate: false,
-      }) : undefined);
+      (offline ? await offlineRuntime(agentDir) : undefined);
     const { session } = await createAgentSession({
       cwd, agentDir, sessionManager, resourceLoader, settingsManager, tools: ["bash"],
       modelRuntime,

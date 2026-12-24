@@ -1,4 +1,6 @@
 import test from "node:test";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
@@ -123,7 +125,7 @@ test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DN
     sessionsDir: path.join(tmp, "sessions"),
     webDir,
     token: "secret-test-token-123456",
-    allowHosts: ["hub.example.ts.net"],
+    allowHosts: ["hub.example.ts.net", "other.example.ts.net"], trustProxy: true,
   });
   t.after(() => hub.close());
 
@@ -132,6 +134,15 @@ test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DN
   // Unauthenticated API -> 401
   const r401 = await httpRequest({ host: "127.0.0.1", port: hub.port, path: "/api/sessions", method: "GET" });
   assert.equal(r401.status, 401);
+  assert.match(String(r401.headers["content-type"]), /application\/json/);
+  const login = await httpRequest({ host: hub.host, port: hub.port, path: "/", headers: { Accept: "text/html" } });
+  assert.equal(login.status, 401);
+  assert.match(String(login.headers["content-type"]), /text\/html/);
+  assert.match(login.body, /<form method="GET" action="\/">.*<input name="token" type="password"/s);
+  const cross = await httpRequest({ host: hub.host, port: hub.port, path: "/api/sessions", method: "POST",
+    headers: { Host: "hub.example.ts.net", Origin: "https://other.example.ts.net", "X-Forwarded-Proto": "https",
+      Authorization: "Bearer " + hub.token, "Content-Type": "application/json" } }, "{}");
+  assert.equal(cross.status, 403);
 
   // Forged Host header (DNS rebinding) -> 403
   const rHostBad = await httpRequest({
@@ -211,7 +222,7 @@ test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DN
   assert.ok(!isAllowedOrigin("http://localhost:443", "localhost:443", [], true, "https"));
   assert.ok(!isAllowedOrigin("https://localhost:80", "localhost:80"));
   assert.ok(!isAllowedOrigin("http://alias:3000", "localhost:7420", ["alias:3000"]));
-  assert.ok(isAllowedOrigin("http://alias:7420", "localhost:7420", ["alias:7420"]));
+  assert.ok(!isAllowedOrigin("http://alias:7420", "localhost:7420", ["alias:7420"]));
 });
 
 test("M2.2 live TUI socket discovery, bidirectional prompt+image proxy, and SSE Last-Event-ID resume", async (t) => {
@@ -425,6 +436,10 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
   t.after(() => mock.close());
   const runtime = await createOfflineRuntime(mock.url);
 
+  const agentDir = path.join(tmp, "agent");
+  fs.mkdirSync(agentDir);
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ enabledModels: ["other/extra", "other/extra"] }));
+  execFileSync("bash", ["scripts/install-pi-ext.sh", "--apply"], { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir } });
   const hub = await createHubServer({
     host: "127.0.0.1",
     port: 0,
@@ -435,8 +450,7 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
     headlessSessionOptions: {
       modelRuntime: runtime,
       model: makeMockModel(mock.url),
-      agentDir: path.join(tmp, "empty-agent"),
-      noExternalResources: true,
+      agentDir,
     },
   });
   t.after(() => hub.close());
@@ -452,6 +466,16 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
   const histRes = await httpRequest({ host: "127.0.0.1", port: hub.port, path: `/api/sessions/${archivedId}/history`, method: "GET", headers: authHeaders });
   assert.equal(histRes.status, 200);
   assert.ok(histRes.body.includes("Archived hello"));
+
+  const models = await httpRequest({ host: hub.host, port: hub.port, path: "/api/models", headers: authHeaders });
+  assert.equal(models.status, 200);
+  const catalog: string[] = JSON.parse(models.body).models;
+  assert.ok(catalog.includes("mock-offline/mock-local"));
+  assert.equal(catalog.filter(m => m === "other/extra").length, 1);
+  const resumed = await httpRequest({ host: hub.host, port: hub.port, path: "/api/sessions", method: "POST",
+    headers: authHeaders }, JSON.stringify({ resumeSessionId: archivedId }));
+  assert.equal(resumed.status, 201);
+  assert.equal(JSON.parse(resumed.body).session.ownerKind, "hub-headless");
 
   // Spawn a brand-new headless session via POST /api/sessions
   const createRes = await httpRequest(
@@ -534,4 +558,48 @@ test("M2.5 evicted cursors resync edited history and retain tool identity", asyn
   owner.publish({ kind: "status", seq: 2005, model: "new", thinkingLevel: "off", isStreaming: false });
   assert.deepEqual(received.map(event => event.seq), [2004, 2005]);
   unsubscribe();
+});
+
+test("M5 a new tab receives partial text, thinking and completed tool commands", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-tab-"));
+  const id = parseSessionId("tab");
+  const bridge = await testBridge(dir, id);
+  const registry = new Registry(dir, dir);
+  t.after(async () => { await registry.close(); await bridge.close(); });
+  await registry.connect(id);
+  const owner = registry.live.get(id)!;
+  owner.publish({ kind: "tool_start", seq: 2, toolCallId: "c", command: "pwd", toolName: "bash" });
+  owner.publish({ kind: "tool_end", seq: 3, toolCallId: "c", isError: false, exitCode: 0, totalLines: 1 });
+  owner.publish({ kind: "message_delta", seq: 4, messageId: "a", channel: "thinking", delta: "plan" });
+  owner.publish({ kind: "message_delta", seq: 5, messageId: "a", channel: "text", delta: "prefix" });
+  const snapshots: Extract<HubEvent, { kind: "snapshot" }>[] = [];
+  const open = () => owner.subscribe(0, event => { if (event?.kind === "snapshot") snapshots.push(event); })();
+  open();
+  assert.deepEqual(snapshots[0]?.inFlight, { messageId: "a", text: "prefix", thinking: "plan" });
+  assert.equal(snapshots[0]?.toolCommands?.c, "pwd");
+  owner.publish({ kind: "message_sealed", seq: 6, role: "assistant", messageId: "a", timestamp: 1, content: [] });
+  open();
+  assert.equal(snapshots[1]?.inFlight, undefined);
+});
+
+test("M5 CLI flags and SIGTERM close an active Pi owner cleanly", { timeout: 15000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-cli-"));
+  const child = spawn(process.execPath, ["packages/hub/src/cli.ts", "--port", "0", "--host", "127.0.0.1",
+    "--allow-host", "a.test", "--allow-host", "b.test", "--trust-proxy"], {
+    env: { ...process.env, PI_OFFLINE: "1", SHE_PI_PI_DIST: resolvePiCodingAgentDist(), PI_CODING_AGENT_DIR: dir,
+      SHE_PI_RUNTIME_DIR: dir, SHE_PI_TOKEN: "local-test", SHE_PI_PORT: "invalid" },
+  });
+  t.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
+  const exited = once(child, "exit");
+  const [line] = await once(child.stdout, "data");
+  const port = Number(/127\.0\.0\.1:(\d+)/.exec(String(line))?.[1]);
+  const created = await httpRequest({ host: "127.0.0.1", port, path: "/api/sessions", method: "POST",
+    headers: { Host: "a.test", Origin: "https://a.test", "X-Forwarded-Proto": "https",
+      Authorization: "Bearer local-test", "Content-Type": "application/json" } }, JSON.stringify({ cwd: dir }));
+  assert.equal(created.status, 201);
+  const socket = JSON.parse(created.body).session.socketPath;
+  assert.ok(fs.existsSync(socket));
+  child.kill("SIGTERM");
+  assert.deepEqual(await exited, [0, null]);
+  assert.ok(!fs.existsSync(socket));
 });

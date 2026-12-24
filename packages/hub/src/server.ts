@@ -1,4 +1,5 @@
 import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
+import { readFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -50,6 +51,15 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+const login = `<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in to she-pi</title>
+<style>body{font:1rem system-ui;color-scheme:light dark;margin:15vh auto;padding:1rem;max-width:22rem}
+input,button{display:block;width:100%;box-sizing:border-box;margin:.75rem 0;padding:.8rem;font:inherit}</style>
+<main><h1>she-pi</h1><form method="GET" action="/">
+<label>Hub token<input name="token" type="password" autocomplete="current-password" required autofocus></label>
+<button>Sign in</button></form></main></html>`;
+
 const defaultWeb = path.resolve(import.meta.dirname, "../../web/public");
 
 export async function createHubServer(options: HubServerOptions = {}): Promise<HubServerHandle> {
@@ -65,6 +75,26 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
   const resuming = new Set<SessionId>();
   const streams = new Set<ServerResponse>();
   let port = options.port ?? 7420;
+
+  async function models() {
+    const names = new Set<string>();
+    const agentDir = options.headlessSessionOptions?.agentDir ?? process.env.PI_CODING_AGENT_DIR ??
+      path.join(os.homedir(), ".pi", "agent");
+    try {
+      const { enabledModels } = JSON.parse(await readFile(path.join(agentDir, "settings.json"), "utf8"));
+      if (Array.isArray(enabledModels)) {
+        for (const name of enabledModels) {
+          if (typeof name === "string" && /^[^/\s*?]+\/[^\s*?]+$/.test(name)) names.add(name);
+        }
+      }
+    } catch { /* Settings are optional for standalone TUI sessions. */ }
+    try {
+      for (const model of await spawner.availableModels(agentDir)) names.add(`${model.provider}/${model.id}`);
+    } catch { /* A Hub without a local Pi SDK can still list connected models. */ }
+    await registry.scanLive();
+    for (const { session } of registry.live.values()) if (session.model) names.add(session.model);
+    return [...names].sort();
+  }
 
   async function create(req: IncomingMessage, res: ServerResponse) {
     const body = await readBody(req);
@@ -119,7 +149,14 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
         return res.end(asset.body);
       }
     }
-    if (!authenticated(headers, token)) return json(res, 401, { error: "Unauthorized" });
+    if (!authenticated(headers, token)) {
+      if (method === "GET" && pathname === "/" && headers.accept?.includes("text/html")) {
+        res.writeHead(401, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end(login);
+      }
+      return json(res, 401, { error: "Unauthorized" });
+    }
+    if (method === "GET" && pathname === "/api/models") return json(res, 200, { models: await models() });
     const route = /^\/api\/sessions\/([^/]+)\/(history|commands|events)$/.exec(pathname);
     if (method === "POST" && (pathname === "/api/sessions" || route?.[2] === "commands") &&
         !/^application\/json\s*(?:;|$)/i.test(headers["content-type"] ?? "")) {

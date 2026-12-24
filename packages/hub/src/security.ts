@@ -29,7 +29,7 @@ export function isAllowedHost(header: string | undefined, boundHost: string, _bo
 }
 
 export function isAllowedOrigin(origin: string | undefined, host: string | undefined,
-  allowHosts: readonly string[] = [], trustProxy = false, forwardedProto?: string | string[]): boolean {
+  _allowHosts: readonly string[] = [], trustProxy = false, forwardedProto?: string | string[]): boolean {
   if (origin === undefined) return true;
   const secure = trustProxy && forwardedProto === "https";
   const match = /^(https?):\/\/([^/]+)\/?$/i.exec(origin);
@@ -37,11 +37,7 @@ export function isAllowedOrigin(origin: string | undefined, host: string | undef
   const defaultPort = secure ? 443 : 80;
   const source = authority(match[2], defaultPort);
   const target = authority(host, defaultPort);
-  if (!source || source.port !== target?.port) return false;
-  return source.name === target.name || allowHosts.some(entry => {
-    const allowed = authority(entry, defaultPort);
-    return allowed?.name === source.name && allowed.port === source.port;
-  });
+  return !!source && source.port === target?.port && source.name === target.name;
 }
 
 export function matchesToken(candidate: string | null | undefined, token: string): boolean {

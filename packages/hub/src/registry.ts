@@ -23,7 +23,7 @@ async function readArchive(sessionFile: string, messages?: unknown[]): Promise<S
       } else if (entry.type === "session_info" && typeof entry.name === "string") {
         name = entry.name;
       } else if (entry.type === "message" && typeof entry.message?.role === "string") {
-        messages?.push(entry.message);
+        if (entry.message.role !== "system") messages?.push(entry.message);
         updatedAt = Number.isFinite(entry.message.timestamp) ? entry.message.timestamp :
           Date.parse(entry.timestamp) || updatedAt;
       } else if (entry.type === "model_change") {
@@ -59,11 +59,15 @@ class LiveSession {
   private events: HubEvent[] = [];
   private next = 0;
   private latest: number;
+  private inFlight?: Extract<HubEvent, { kind: "snapshot" }>["inFlight"];
+  private toolCommands = new Map<string, string>();
 
   constructor(socket: net.Socket, snapshot: Extract<HubEvent, { kind: "snapshot" }>) {
     this.socket = socket;
     this.session = snapshot.session;
     this.messages = [...snapshot.messages];
+    this.inFlight = snapshot.inFlight;
+    this.toolCommands = new Map(Object.entries(snapshot.toolCommands ?? {}));
     this.latest = snapshot.seq;
     this.events.push(snapshot);
   }
@@ -71,11 +75,21 @@ class LiveSession {
   publish(event: HubEvent) {
     if (event.seq <= this.latest) return;
     this.latest = event.seq;
-    if (event.kind === "message_sealed") {
+    if (event.kind === "message_delta") {
+      if (this.inFlight?.messageId !== event.messageId) {
+        this.inFlight = { messageId: event.messageId, text: "", thinking: "" };
+      }
+      this.inFlight[event.channel] += event.delta;
+    } else if (event.kind === "tool_start") {
+      // Keep the command after tool_end for late subscribers viewing the result.
+      this.toolCommands.set(event.toolCallId, event.command);
+    } else if (event.kind === "message_sealed") {
+      if (event.role === "assistant") this.inFlight = undefined;
       const { role, content, timestamp, toolName, toolCallId } = event;
       this.messages.push({ role, content, timestamp, toolName, toolCallId });
     } else if (event.kind === "context_edited" && event.status === "adopted" && Array.isArray(event.messages)) {
       this.messages = [...event.messages];
+      this.inFlight = undefined;
     } else if (event.kind === "status") {
       const { model, thinkingLevel, isStreaming } = event;
       this.session = { ...this.session, model, thinkingLevel, isStreaming };
@@ -94,7 +108,9 @@ class LiveSession {
     const oldestSeq = this.events[this.next]!.seq;
     if (cursor === 0 || cursor > this.latest || cursor < oldestSeq - 1) {
       cursor = this.latest;
-      notify({ kind: "snapshot", seq: cursor, session: this.session, messages: [...this.messages] });
+      notify({ kind: "snapshot", seq: cursor, session: this.session, messages: [...this.messages],
+        ...(this.inFlight && { inFlight: { ...this.inFlight } }),
+        ...(this.toolCommands.size && { toolCommands: Object.fromEntries(this.toolCommands) }) });
     }
     const deliver: Listener = event => {
       if (!event || event.seq > cursor) {

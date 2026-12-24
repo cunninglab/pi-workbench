@@ -1,0 +1,19 @@
+{
+  "name": "she-pi",
+  "short_name": "she-pi",
+  "description": "Transport-agnostic daily Agent Harness with a responsive Web/PWA client.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0d1117",
+  "background_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

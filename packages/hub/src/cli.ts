@@ -22,7 +22,12 @@ const hub = await createHubServer({
   webDir: process.env.SHE_PI_WEB_DIR,
   token: process.env.SHE_PI_TOKEN,
 });
-console.log(`she-pi hub listening on http://${hub.host}:${hub.port}/?token=${hub.token}`);
+const addr = `http://${hub.host}:${hub.port}`;
+console.log(
+  process.env.SHE_PI_TOKEN
+    ? `she-pi hub listening on ${addr} (using configured SHE_PI_TOKEN)`
+    : `she-pi hub listening on ${addr}/?token=${hub.token}`,
+);
 
 let closing = false;
 async function shutdown() {

@@ -1,0 +1,458 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
+
+const PI_DIST = "/home/agent/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist";
+const {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  ModelRuntime,
+} = await import(`${PI_DIST}/index.js`);
+
+interface ScriptedTurn {
+  text?: string;
+  toolCall?: { id: string; name: string; arguments: Record<string, unknown> };
+  delayMs?: number;
+}
+
+async function startMockOpenAIServer(turns: ScriptedTurn[]) {
+  const captured: Array<{ body: any }> = [];
+  let idx = 0;
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    captured.push({ body });
+
+    const plan = turns[Math.min(idx, turns.length - 1)]!;
+    idx += 1;
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+
+    const id = `chatcmpl-test-${idx}`;
+    const send = (delta: Record<string, unknown>, finish_reason: string | null = null, usage?: Record<string, number>) => {
+      const payload: Record<string, unknown> = {
+        id,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "mock-local",
+        choices: [{ index: 0, delta, finish_reason }],
+      };
+      if (usage) payload.usage = usage;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    if (plan.delayMs) {
+      await new Promise((r) => setTimeout(r, plan.delayMs));
+    }
+
+    if (plan.toolCall) {
+      send({ role: "assistant", content: null });
+      send({
+        tool_calls: [
+          {
+            index: 0,
+            id: plan.toolCall.id,
+            type: "function",
+            function: {
+              name: plan.toolCall.name,
+              arguments: JSON.stringify(plan.toolCall.arguments),
+            },
+          },
+        ],
+      });
+      send({}, "tool_calls", { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
+    } else {
+      send({ role: "assistant", content: plan.text ?? "ok" });
+      send({}, "stop", { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 });
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address() as net.AddressInfo;
+  return {
+    url: `http://127.0.0.1:${addr.port}/v1`,
+    captured,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function makeMockModel(baseUrl: string) {
+  return {
+    id: "mock-local",
+    name: "Mock Local Vision Model",
+    api: "openai-completions",
+    provider: "mock-offline",
+    baseUrl,
+    reasoning: false,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000,
+    maxTokens: 4096,
+  };
+}
+
+async function createOfflineRuntime(baseUrl: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-rt-"));
+  const runtime = await ModelRuntime.create({
+    authPath: path.join(dir, "auth.json"),
+    modelsPath: path.join(dir, "models.json"),
+    modelsStorePath: path.join(dir, "models-store.json"),
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  runtime.registerProvider("mock-offline", {
+    baseUrl,
+    apiKey: "offline-dummy-key",
+    api: "openai-completions",
+    models: [
+      {
+        id: "mock-local",
+        name: "Mock Local Vision Model",
+        reasoning: false,
+        input: ["text", "image"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128000,
+        maxTokens: 4096,
+      },
+    ],
+  });
+  return runtime;
+}
+
+// Minimal valid 1x1 PNG
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
+  const mock = await startMockOpenAIServer([{ text: "strict bash ok" }]);
+  t.after(() => mock.close());
+  const runtime = await createOfflineRuntime(mock.url);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-realplug-"));
+  const runtimeDir = path.join(workDir, "rt");
+
+  const settingsManager = SettingsManager.create(workDir, "/home/agent/.pi/agent");
+  const loader = new DefaultResourceLoader({
+    cwd: workDir,
+    agentDir: "/home/agent/.pi/agent",
+    settingsManager,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(workDir, "transcript.json"),
+        runtimeDir,
+        enableBridge: false,
+      }),
+    ],
+  });
+  await loader.reload();
+
+  const { session, extensionsResult } = await createAgentSession({
+    cwd: workDir,
+    agentDir: "/home/agent/.pi/agent",
+    modelRuntime: runtime,
+    model: makeMockModel(mock.url),
+    tools: ["bash"],
+    resourceLoader: loader,
+    settingsManager,
+    sessionManager: SessionManager.inMemory(workDir),
+  });
+
+  await session.bindExtensions({});
+  await session.prompt("hello with real plugins");
+
+  assert.equal(extensionsResult.errors.length, 0);
+  const sentTools = (mock.captured[0]?.body?.tools ?? []).map((t: any) => t.function?.name ?? t.name);
+  assert.deepEqual(sentTools, ["bash"]);
+
+  const sysMsg = (mock.captured[0]?.body?.messages ?? []).find(
+    (m: any) => m.role === "system" || m.role === "developer",
+  );
+  assert.ok(String(sysMsg?.content ?? "").includes("transcript.json"));
+
+  session.dispose();
+  await mock.close();
+});
+
+test("M1.2 editable context, prompt-cache preservation, image_file loading, corruption recovery, and reopen persistence", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-ctx-"));
+  const transcriptPath = path.join(workDir, "transcript.json");
+  const samplePng = path.join(workDir, "sample.png");
+  fs.writeFileSync(samplePng, Buffer.from(TINY_PNG_BASE64, "base64"));
+
+  const editAndImageCmd = `node -e '
+const fs = require("fs");
+const p = ${JSON.stringify(transcriptPath)};
+const arr = JSON.parse(fs.readFileSync(p, "utf8"));
+for (const m of arr) {
+  if (m.role === "toolResult" && Array.isArray(m.content)) {
+    for (const c of m.content) {
+      if (c.type === "text" && c.text.includes("BULKY_OUTPUT_LINE")) {
+        c.text = "[PRUNED_SUMMARY]";
+      }
+    }
+  }
+}
+arr.push({
+  role: "user",
+  content: [
+    { type: "text", text: "Inspect attached local image" },
+    { type: "image_file", path: ${JSON.stringify(samplePng)} }
+  ],
+  timestamp: Date.now()
+});
+fs.writeFileSync(p, JSON.stringify(arr, null, 2));
+console.log("EDIT_DONE");
+'`;
+
+  const corruptJsonCmd = `printf '{not_json' > ${JSON.stringify(transcriptPath)} && echo CORRUPT_DONE`;
+  const unpairedCmd = `node -e '
+const fs = require("fs");
+const p = ${JSON.stringify(transcriptPath)};
+const arr = JSON.parse(fs.readFileSync(p, "utf8"));
+const bad = arr.filter(m => !(m.role === "assistant" && Array.isArray(m.content) && m.content.some(c => c.type === "toolCall")));
+fs.writeFileSync(p, JSON.stringify(bad, null, 2));
+console.log("UNPAIRED_DONE");
+'`;
+
+  const mock = await startMockOpenAIServer([
+    { toolCall: { id: "c1", name: "bash", arguments: { command: "python3 -c 'print(\"BULKY_OUTPUT_LINE\\n\" * 60)'" } } },
+    { toolCall: { id: "c2", name: "bash", arguments: { command: "echo UNEDITED_CONTROL" } } },
+    { toolCall: { id: "c3", name: "bash", arguments: { command: editAndImageCmd } } },
+    { toolCall: { id: "c4", name: "bash", arguments: { command: corruptJsonCmd } } },
+    { toolCall: { id: "c5", name: "bash", arguments: { command: unpairedCmd } } },
+    { text: "Finished context edit cycle" },
+  ]);
+  t.after(() => mock.close());
+
+  const runtime = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory();
+  const sm = SessionManager.create(workDir, workDir);
+  const loader = new DefaultResourceLoader({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath,
+        enableBridge: false,
+      }),
+    ],
+  });
+  await loader.reload();
+
+  const { session } = await createAgentSession({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    modelRuntime: runtime,
+    model: makeMockModel(mock.url),
+    tools: ["bash"],
+    resourceLoader: loader,
+    settingsManager,
+    sessionManager: sm,
+  });
+
+  await session.bindExtensions({});
+  await session.prompt("Start context edit verification");
+
+  const reqs = mock.captured.map((c) => c.body);
+  assert.equal(reqs.length, 6);
+
+  // Cache safety when unedited: req 0 prefix identical in req 1, req 1 prefix identical in req 2
+  assert.equal(
+    JSON.stringify(reqs[0].messages),
+    JSON.stringify(reqs[1].messages.slice(0, reqs[0].messages.length)),
+    "Unedited turn 0->1 must preserve byte-identical prefix for Prompt Cache",
+  );
+  assert.equal(
+    JSON.stringify(reqs[1].messages),
+    JSON.stringify(reqs[2].messages.slice(0, reqs[1].messages.length)),
+    "Unedited turn 1->2 must preserve byte-identical prefix for Prompt Cache",
+  );
+
+  // Edit applied in req 3 + image_file expanded into image_url
+  const c1InReq3 = reqs[3].messages.find((m: any) => m.role === "tool" && m.tool_call_id === "c1");
+  assert.ok(String(c1InReq3?.content ?? "").includes("[PRUNED_SUMMARY]"));
+  assert.ok(!String(c1InReq3?.content ?? "").includes("BULKY_OUTPUT_LINE"));
+
+  const hasImagePartInReq3 = reqs[3].messages.some(
+    (m: any) =>
+      Array.isArray(m.content) &&
+      m.content.some((p: any) => p.type === "image_url" && String(p.image_url?.url ?? "").startsWith("data:image/png;base64,")),
+  );
+  assert.equal(hasImagePartInReq3, true, "image_file inserted into transcript.json must expand to real image payload");
+
+  // Corruption and unpaired rejections produced diagnostic notes without crashing
+  assert.ok(JSON.stringify(reqs[4].messages).includes("could not be parsed"));
+  assert.ok(JSON.stringify(reqs[5].messages).includes("unpaired"));
+
+  // Raw disk session retains original audit history
+  const sessionFile = sm.getSessionFile()!;
+  assert.ok(fs.readFileSync(sessionFile, "utf8").includes("BULKY_OUTPUT_LINE"));
+  session.dispose();
+  await mock.close();
+
+  // Reopen session from disk and verify pruned transcript persists
+  const mock2 = await startMockOpenAIServer([{ text: "reopened ok" }]);
+  t.after(() => mock2.close());
+  const runtime2 = await createOfflineRuntime(mock2.url);
+  const loader2 = new DefaultResourceLoader({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath,
+        enableBridge: false,
+      }),
+    ],
+  });
+  await loader2.reload();
+  const sm2 = SessionManager.open(sessionFile, workDir);
+  const { session: session2 } = await createAgentSession({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    modelRuntime: runtime2,
+    model: makeMockModel(mock2.url),
+    tools: ["bash"],
+    resourceLoader: loader2,
+    settingsManager,
+    sessionManager: sm2,
+  });
+  await session2.bindExtensions({});
+  await session2.prompt("Check reopened context");
+
+  const reopenMsgs = mock2.captured[0]?.body?.messages ?? [];
+  const c1InReopen = reopenMsgs.find((m: any) => m.role === "tool" && m.tool_call_id === "c1");
+  assert.ok(String(c1InReopen?.content ?? "").includes("[PRUNED_SUMMARY]"));
+  assert.ok(!String(c1InReopen?.content ?? "").includes("BULKY_OUTPUT_LINE"));
+
+  session2.dispose();
+  await mock2.close();
+});
+
+test("M1.3 live Unix socket bridge streams NDJSON events and accepts prompt + image commands", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-sock-"));
+  const runtimeDir = path.join(workDir, "runtime");
+  const mock = await startMockOpenAIServer([{ text: "Bridge reply confirmed" }]);
+  t.after(() => mock.close());
+  const runtime = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory();
+
+  const loader = new DefaultResourceLoader({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(workDir, "transcript.json"),
+        runtimeDir,
+        enableBridge: true,
+        ownerKind: "tui-attached",
+      }),
+    ],
+  });
+  await loader.reload();
+
+  const sm = SessionManager.create(workDir, workDir);
+  const { session } = await createAgentSession({
+    cwd: workDir,
+    agentDir: path.join(workDir, "empty-agent"),
+    modelRuntime: runtime,
+    model: makeMockModel(mock.url),
+    tools: ["bash"],
+    resourceLoader: loader,
+    settingsManager,
+    sessionManager: sm,
+  });
+  await session.bindExtensions({});
+
+  const liveDir = path.join(runtimeDir, "live");
+  const sockets = fs.readdirSync(liveDir).filter((f) => f.endsWith(".sock"));
+  assert.equal(sockets.length, 1, "Expected one live Unix socket published");
+  const sockPath = path.join(liveDir, sockets[0]!);
+
+  const received: any[] = [];
+  const client = net.createConnection(sockPath);
+  let buf = "";
+
+  const gotDone = new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Bridge test timeout; got=" + JSON.stringify(received))), 8000);
+    client.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      let nl = buf.indexOf("\n");
+      while (nl !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (line) {
+          const obj = JSON.parse(line);
+          received.push(obj);
+          if (obj.kind === "message_sealed" && obj.role === "assistant") {
+            clearTimeout(timer);
+            resolve();
+          }
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+    client.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+
+  // Send a prompt with an image attachment over the Unix socket bridge
+  client.write(
+    JSON.stringify({
+      kind: "prompt",
+      text: "Describe this image over bridge",
+      images: [{ mimeType: "image/png", dataBase64: TINY_PNG_BASE64, name: "bridge.png" }],
+    }) + "\n",
+  );
+
+  await gotDone;
+  client.end();
+
+  assert.ok(received.some((e) => e.kind === "snapshot"), "Bridge must send initial snapshot on connect");
+  assert.ok(
+    received.some((e) => e.kind === "message_sealed" && e.role === "assistant"),
+    "Bridge must emit message_sealed for assistant reply",
+  );
+
+  // Verify the image actually reached the provider payload
+  const sentMsgs = mock.captured[0]?.body?.messages ?? [];
+  const hasImage = sentMsgs.some(
+    (m: any) =>
+      Array.isArray(m.content) &&
+      m.content.some((p: any) => p.type === "image_url" && String(p.image_url?.url ?? "").includes(TINY_PNG_BASE64)),
+  );
+  assert.equal(hasImage, true, "Image sent via bridge prompt must reach provider");
+
+  session.dispose();
+  await mock.close();
+});

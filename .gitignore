@@ -1,0 +1,5 @@
+.audit/
+node_modules/
+*.log
+.DS_Store
+tmp/

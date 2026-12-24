@@ -1,0 +1,19 @@
+{
+  "name": "she-pi",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Transport-agnostic daily Agent Harness built on Pi 1.10.0 (Freehand bash-only editable-context loop + optional local Session Hub + virtualized responsive Web/PWA).",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test:protocol": "node --test tests/protocol.test.ts",
+    "test:m1": "node --test tests/m1-ext.test.ts",
+    "test:m2": "node --test tests/m2-hub.test.ts",
+    "test:m3": "node --test tests/m3-web.test.ts",
+    "test:e2e": "node --test tests/e2e-chromium.test.ts",
+    "test": "node --test tests/*.test.ts",
+    "hub": "node packages/hub/src/cli.ts"
+  }
+}

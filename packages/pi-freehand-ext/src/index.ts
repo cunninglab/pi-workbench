@@ -82,7 +82,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }),
         getMessages: () => messages,
         onPrompt(text, images, deliverAs) {
-          const content = images.length ? (text ? [{ type: "text", text }, ...images] : images) : text;
+          const content = images.length
+            ? (text ? [{ type: "text" as const, text }, ...images] : images)
+            : text;
           pi.sendUserMessage(content,
             { deliverAs: deliverAs ?? (ctx.isIdle() ? undefined : "steer") });
         },

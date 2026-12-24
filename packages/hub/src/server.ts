@@ -109,8 +109,15 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
       });
       return res.end();
     }
-    if (!authenticated(headers, token)) return json(res, 401, { error: "Unauthorized" });
     const pathname = decodeURIComponent(url.pathname);
+    if (method === "GET" && (pathname === "/manifest.json" || pathname === "/icon.svg")) {
+      const asset = await readAsset(options.webDir ?? defaultWeb, pathname);
+      if (asset) {
+        res.writeHead(200, { "Content-Type": asset.type });
+        return res.end(asset.body);
+      }
+    }
+    if (!authenticated(headers, token)) return json(res, 401, { error: "Unauthorized" });
     if (pathname === "/api/sessions") {
       if (method === "GET") return json(res, 200, { sessions: await registry.list() });
       if (method === "POST") return create(req, res);

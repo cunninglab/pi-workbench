@@ -1,0 +1,114 @@
+[
+  {
+    "id": "xss-script-tag",
+    "description": "Raw script tag in model output must be escaped, never emitted as executable HTML.",
+    "markdown": "Before <script>alert('xss')</script> after.",
+    "mustContain": ["&lt;script&gt;"],
+    "mustNotContain": ["<script>", "</script>"]
+  },
+  {
+    "id": "xss-img-onerror",
+    "description": "Image tag with inline onerror handler must be sanitized and escaped.",
+    "markdown": "Look: <img src=x onerror=\"alert(1)\">",
+    "mustContain": ["&lt;img"],
+    "mustNotContain": ["<img", "<script"]
+  },
+  {
+    "id": "xss-javascript-link",
+    "description": "javascript: URLs are rejected while visible link text remains readable.",
+    "markdown": "[click me](javascript:alert(1))",
+    "mustContain": ["click me"],
+    "mustNotContain": ["javascript:alert(1)", "href=\"javascript:"]
+  },
+  {
+    "id": "https-link-allowed",
+    "description": "Ordinary https links render as anchors with rel protection.",
+    "markdown": "See [the docs](https://example.com/docs?q=1&b=2).",
+    "mustContain": ["<a ", "https://example.com/docs?q=1&amp;b=2", "the docs"],
+    "mustNotContain": ["javascript:"]
+  },
+  {
+    "id": "wide-gfm-table-pipe-escapes",
+    "description": "Wide GFM table keeps cells aligned and honors escaped pipes inside code spans.",
+    "markdown": "| Command | Pattern | Notes |\n| :--- | :---: | ---: |\n| grep | `a\\|b` | matches either |\n| cut | `-d'\\|'` | delimiter |\n| awk | `\\|` | literal pipe |",
+    "mustContain": ["<table>", "a|b", "-d'|'", "<td", "matches either"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "nested-fenced-code",
+    "description": "Four-backtick fence wraps a three-backtick fence example verbatim.",
+    "markdown": "````markdown\nHere is a fence:\n```bash\necho hi\n```\nDone.\n````",
+    "mustContain": ["<pre", "<code", "```bash", "echo hi"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "unclosed-fence-mid-stream",
+    "description": "An unclosed fence during streaming still renders safely as a code block.",
+    "markdown": "Streaming output:\n```ts\nconst x = 1;\nconsole.log(x);",
+    "mustContain": ["<pre", "const x = 1;", "console.log(x);"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "cjk-emoji-inline-code",
+    "description": "CJK text, emoji, and inline code coexist without token-boundary corruption.",
+    "markdown": "日本語のテキストと絵文字 🚀✨、および `const 名前 = \"値\"` です。",
+    "mustContain": ["日本語のテキスト", "🚀✨", "<code", "const 名前 = &quot;値&quot;"],
+    "mustNotContain": ["\uFFFD"]
+  },
+  {
+    "id": "headings-h1-to-h4",
+    "description": "Heading levels one through four map to matching HTML elements.",
+    "markdown": "# One\n\n## Two\n\n### Three\n\n#### Four",
+    "mustContain": ["<h1>One</h1>", "<h2>Two</h2>", "<h3>Three</h3>", "<h4>Four</h4>"],
+    "mustNotContain": ["<h5>", "<script>"]
+  },
+  {
+    "id": "blockquote-nested",
+    "description": "Nested blockquotes preserve quote depth and inline formatting.",
+    "markdown": "> Outer quote\n>\n> > Inner **bold** quote\n>\n> Back to outer",
+    "mustContain": ["<blockquote>", "Outer quote", "<strong>bold</strong>", "Inner"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "ordered-list",
+    "description": "Ordered lists with nested items render as ol/li with numbering intact.",
+    "markdown": "1. First\n2. Second\n   1. Nested A\n   2. Nested B\n3. Third",
+    "mustContain": ["<ol>", "<li>First</li>", "Nested A", "<li>Third</li>"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "unordered-list",
+    "description": "Unordered lists with inline code and emphasis render as ul/li.",
+    "markdown": "- alpha\n- beta with `code`\n  - child *item*\n- gamma",
+    "mustContain": ["<ul>", "<li>alpha</li>", "<code>code</code>", "<em>item</em>"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "ansi-escape-raw-text",
+    "description": "ANSI color sequences in raw tool output are stripped or neutralized in rendered text.",
+    "markdown": "tool output: \u001b[31mFAIL\u001b[0m and \u001b[1;32mPASS\u001b[0m",
+    "mustContain": ["tool output:", "FAIL", "PASS"],
+    "mustNotContain": ["\u001b[31m", "\u001b[0m", "\u001b[1;32m"]
+  },
+  {
+    "id": "ansi-inside-code-fence",
+    "description": "ANSI escapes inside a fenced code block do not leak into HTML or break the block.",
+    "markdown": "```\n\u001b[33mwarn\u001b[0m: disk low\n```",
+    "mustContain": ["<pre", "disk low"],
+    "mustNotContain": ["<script>"]
+  },
+  {
+    "id": "mixed-html-entity-and-markdown",
+    "description": "Pre-existing entities and markdown emphasis do not double-escape or re-enable tags.",
+    "markdown": "Entity &amp; plus *em* and <b onclick=\"x()\">raw</b>",
+    "mustContain": ["&amp;", "<em>em</em>", "&lt;b", "raw"],
+    "mustNotContain": ["<b onclick", "<b "]
+  },
+  {
+    "id": "table-cell-newlines-and-links",
+    "description": "GFM table cells with links and code keep structure while blocking unsafe schemes.",
+    "markdown": "| Name | Link |\n| --- | --- |\n| `a` | [ok](https://example.com) |\n| bad | [no](javascript:void(0)) |",
+    "mustContain": ["<table>", "https://example.com", "bad", "no"],
+    "mustNotContain": ["href=\"javascript:", "<script>"]
+  }
+]

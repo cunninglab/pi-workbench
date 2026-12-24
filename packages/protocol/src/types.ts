@@ -50,6 +50,8 @@ export type HubEvent =
       readonly seq: number;
       readonly session: SessionDescriptor;
       readonly messages: readonly unknown[];
+      readonly inFlight?: { messageId: string; text: string; thinking: string };
+      readonly toolCommands?: Record<string, string>;
     }
   | {
       readonly kind: "message_delta";

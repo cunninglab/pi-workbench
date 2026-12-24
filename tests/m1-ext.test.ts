@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
+import { capture, stitch } from "../packages/pi-freehand-ext/src/transcript.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
 
 const {
@@ -21,6 +22,8 @@ interface ScriptedTurn {
   text?: string;
   toolCall?: { id: string; name: string; arguments: Record<string, unknown> };
   delayMs?: number;
+  reject?: boolean;
+  promptTokens?: number;
 }
 
 async function startMockOpenAIServer(turns: ScriptedTurn[]) {
@@ -35,6 +38,11 @@ async function startMockOpenAIServer(turns: ScriptedTurn[]) {
 
     const plan = turns[Math.min(idx, turns.length - 1)]!;
     idx += 1;
+    if (plan.reject) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { type: "invalid_request_error", message: "bad edited context" } }));
+      return;
+    }
 
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
@@ -77,7 +85,7 @@ async function startMockOpenAIServer(turns: ScriptedTurn[]) {
       send({}, "tool_calls", { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
     } else {
       send({ role: "assistant", content: plan.text ?? "ok" });
-      send({}, "stop", { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 });
+      send({}, "stop", { prompt_tokens: plan.promptTokens ?? 100, completion_tokens: 10, total_tokens: (plan.promptTokens ?? 100) + 10 });
     }
     res.write("data: [DONE]\n\n");
     res.end();
@@ -146,6 +154,10 @@ test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-realplug-"));
   const runtimeDir = path.join(workDir, "rt");
 
+  fs.writeFileSync(path.join(workDir, "AGENTS.md"), "PROJECT_SENTINEL");
+  const skill = path.join(workDir, ".pi", "skills", "demo");
+  fs.mkdirSync(skill, { recursive: true });
+  fs.writeFileSync(path.join(skill, "SKILL.md"), "---\nname: demo\ndescription: SKILL_SENTINEL\n---\nHello");
   const agentDir = process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent");
   const settingsManager = SettingsManager.create(workDir, agentDir);
   const loader = new DefaultResourceLoader({
@@ -183,7 +195,9 @@ test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
   const sysMsg = (mock.captured[0]?.body?.messages ?? []).find(
     (m: any) => m.role === "system" || m.role === "developer",
   );
-  assert.ok(String(sysMsg?.content ?? "").includes("transcript.json"));
+  for (const marker of ["transcript.json", "PROJECT_SENTINEL", "SKILL_SENTINEL", "<skills>", "<cwd>", "<model>"]) {
+    assert.ok(sysMsg?.content.includes(marker), marker);
+  }
 
   session.dispose();
   await mock.close();
@@ -277,6 +291,7 @@ console.log("UNPAIRED_DONE");
   const reqs = mock.captured.map((c) => c.body);
   assert.equal(reqs.length, 6);
 
+  assert.match(reqs[1].messages.at(-1).content, /\[turn 2 .*total in\/out\/cache 100\/20\/0/);
   // Cache safety when unedited: req 0 prefix identical in req 1, req 1 prefix identical in req 2
   assert.equal(
     JSON.stringify(reqs[0].messages),
@@ -459,4 +474,64 @@ test("M1.3 live Unix socket bridge streams NDJSON events and accepts prompt + im
 
   session.dispose();
   await mock.close();
+});
+
+test("M5 edited context survives threshold compaction, HTTP 400, retry and reopen", async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-edit-"));
+  const transcriptPath = path.join(cwd, "transcript.json");
+  const edit = (text: string) => ({ toolCall: { id: text, name: "bash",
+    arguments: { command: `printf '%s' '[{"role":"user","content":"${text}","timestamp":1}]' > transcript.json` } } });
+  const mock = await startMockOpenAIServer([
+    {}, {}, edit("EDITED"), {}, { promptTokens: 118000 }, {}, edit("BAD_EDIT"), { reject: true }, {}, {},
+  ]);
+  t.after(() => mock.close());
+  const modelRuntime = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
+  async function start(sessionManager: InstanceType<typeof SessionManager>) {
+    const agentDir = path.join(cwd, "agent");
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+      extensionFactories: [createShePiExtension({ transcriptPath, enableBridge: false })] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+      model: makeMockModel(mock.url), resourceLoader, sessionManager, tools: ["bash"] });
+    await session.bindExtensions({});
+    return session;
+  }
+  const sm = SessionManager.create(cwd, cwd);
+  const session = await start(sm);
+  for (const prompt of ["ORIGINAL ".repeat(150), "old ".repeat(300), "edit", "trigger", "NEXT"]) {
+    await session.prompt(prompt);
+  }
+  const users = (index: number) => JSON.stringify(mock.captured[index]!.body.messages.filter(
+    (m: { role: string }) => m.role === "user"));
+  assert.equal(mock.captured.length, 6);
+  assert.match(users(5), /EDITED.*NEXT/);
+  assert.doesNotMatch(users(5), /ORIGINAL/);
+  await session.prompt("reject");
+  assert.match(users(7), /BAD_EDIT/);
+  assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[0].content, "EDITED");
+  assert.equal(sm.getBranch().filter((e: { customType?: string }) => e.customType === "she_pi_transcript_override").length, 1);
+  await session.prompt("RETRY");
+  assert.match(users(8), /EDITED.*RETRY.*restored last good transcript/);
+  session.dispose();
+  const reopened = await start(SessionManager.open(sm.getSessionFile()!, cwd));
+  t.after(() => reopened.dispose());
+  await reopened.prompt("REOPEN");
+  assert.match(users(9), /EDITED.*REOPEN/);
+  assert.doesNotMatch(users(9), /BAD_EDIT|ORIGINAL/);
+
+  await reopened.compact();
+  assert.match(users(10), /EDITED/);
+  assert.doesNotMatch(users(10), /ORIGINAL/);
+  await reopened.prompt("AFTER_COMPACTION");
+  assert.equal(users(11).match(/AFTER_COMPACTION/g)?.length, 1);
+});
+
+test("M5 a moved or missing raw anchor never consumes a new prompt at the same array length", () => {
+  const user = (content: string, timestamp: number) => ({ role: "user" as const, content, timestamp });
+  const old = user("old", 1), anchor = user("anchor", 2), next = user("NEXT", 3);
+  const edited = user("edited", 1);
+  const override = { ...capture([old, anchor]), messages: [edited] };
+  assert.deepEqual(stitch([anchor, next], override), [edited, next]);
+  assert.deepEqual(stitch([old, next], override), [edited, next]);
 });

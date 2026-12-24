@@ -16,4 +16,8 @@ Transport-agnostic daily Agent Harness built on Pi `1.10.0`.
 | Terminal-only user | Run `pi --tools bash -e packages/pi-freehand-ext/src/index.ts` directly (no daemon). |
 | Local laptop browser | Start `npm run hub`, open printed `http://127.0.0.1:7420/?token=...`. |
 | SSH-only remote VPS | Start `npm run hub` on VPS, run `ssh -L 7420:127.0.0.1:7420 <host>`, open locally. |
-| Multi-device (Desktop + Phone) | Expose `127.0.0.1:7420` via `tailscale serve` or reverse proxy with `--allow-host <host>`. |
+| Multi-device (Desktop + Phone) | Run `npm run hub -- --allow-host laptop.example.ts.net --trust-proxy` behind an HTTPS proxy that preserves Host and overwrites X-Forwarded-Proto. Keep the Hub bound to loopback. |
+
+Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Repeat `--allow-host` to add to comma-separated `SHE_PI_ALLOW_HOSTS`. Each browser origin must match the request host and port. Enable `--trust-proxy` or `SHE_PI_TRUST_PROXY=1` only when the proxy controls the forwarded protocol header.
+
+Pi exposes installed skills through `/skill:<name>`. For example, invoke the pstack why skill with `/skill:why PROBE` in Pi.

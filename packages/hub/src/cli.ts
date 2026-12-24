@@ -1,15 +1,22 @@
+import { parseArgs } from "node:util";
 import { createHubServer } from "./server.ts";
 
-const host = process.env.SHE_PI_HOST ?? "127.0.0.1";
-const port = Number(process.env.SHE_PI_PORT ?? "7420");
+const { values } = parseArgs({ options: {
+  host: { type: "string" },
+  port: { type: "string" },
+  "allow-host": { type: "string", multiple: true },
+  "trust-proxy": { type: "boolean" },
+} });
+const host = values.host ?? process.env.SHE_PI_HOST ?? "127.0.0.1";
+const port = Number(values.port ?? process.env.SHE_PI_PORT ?? "7420");
 const allowHosts = (process.env.SHE_PI_ALLOW_HOSTS ?? "")
   .split(",")
   .map((s) => s.trim())
-  .filter(Boolean);
+  .filter(Boolean).concat(values["allow-host"] ?? []);
 
 const hub = await createHubServer({
   host, port, allowHosts,
-  trustProxy: process.env.SHE_PI_TRUST_PROXY === "1",
+  trustProxy: values["trust-proxy"] || process.env.SHE_PI_TRUST_PROXY === "1",
   runtimeDir: process.env.SHE_PI_RUNTIME_DIR,
   sessionsDir: process.env.SHE_PI_SESSIONS_DIR,
   webDir: process.env.SHE_PI_WEB_DIR,
@@ -17,5 +24,13 @@ const hub = await createHubServer({
 });
 console.log(`she-pi hub listening on http://${hub.host}:${hub.port}/?token=${hub.token}`);
 
-process.once("SIGINT", () => void hub.close());
-process.once("SIGTERM", () => void hub.close());
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  setTimeout(() => process.exit(1), 5000).unref();
+  await hub.close();
+  process.exit(0);
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

@@ -1,7 +1,101 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ImageContent } from "@earendil-works/pi-ai";
+import type { ImageContent, Usage } from "@earendil-works/pi-ai";
+
+export interface Anchor {
+  syncedRawCount: number;
+  fingerprint?: string;
+  timestamp?: number;
+}
+
+export interface Transcript extends Anchor {
+  messages: AgentMessage[];
+}
+
+export function identity(message: AgentMessage) {
+  return hash(JSON.stringify(message));
+}
+
+export function capture(raw: AgentMessage[]): Anchor {
+  const last = raw.at(-1);
+  return { syncedRawCount: raw.length, fingerprint: last && identity(last), timestamp: last?.timestamp };
+}
+
+export function tail(raw: AgentMessage[], anchor: Anchor) {
+  const index = anchor.syncedRawCount - 1;
+  if (!anchor.fingerprint) return raw;
+  if (raw[index] && identity(raw[index]) === anchor.fingerprint) return raw.slice(index + 1);
+  const found = raw.findLastIndex(m => identity(m) === anchor.fingerprint);
+  if (found >= 0) return raw.slice(found + 1);
+  return raw.filter(m => (m.role !== "compactionSummary" && m.timestamp > (anchor.timestamp ?? 0)) ||
+    (m.role === "user" && m.timestamp === anchor.timestamp));
+}
+
+export function stitch(raw: AgentMessage[], override?: Transcript): AgentMessage[] {
+  return override ? override.messages.concat(tail(raw, override)) : raw;
+}
+
+export function hash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+export function parseTranscript(text: string): unknown[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("transcript.json could not be parsed");
+  }
+  if (!Array.isArray(parsed)) throw new Error("Transcript must be a JSON array");
+  return parsed;
+}
+
+export class TurnTelemetry {
+  private readonly started = Date.now();
+  private turns = 0;
+  private input = 0;
+  private output = 0;
+  private cache = 0;
+  private cost = 0;
+  private lines = new Map<string, string>();
+
+  record(usage: Usage) {
+    this.turns++;
+    this.input += usage.input;
+    this.output += usage.output;
+    this.cache += usage.cacheRead;
+    this.cost += usage.cost.total;
+  }
+
+  // Decorate provider copies only. Replay earlier lines verbatim for prompt caching.
+  render(messages: AgentMessage[], contextWindow?: number): AgentMessage[] {
+    const last = messages.at(-1);
+    if (last && (last.role === "user" || last.role === "toolResult")) {
+      const key = identity(last);
+      if (!this.lines.has(key)) {
+        const chars = JSON.stringify(messages).length;
+        const tokens = Math.ceil(chars / 4);
+        const percent = contextWindow ? Math.round(100 * tokens / contextWindow) + "%" : "?";
+        const elapsed = Math.floor((Date.now() - this.started) / 1000);
+        this.lines.set(key, `[turn ${this.turns + 1} | context ~${chars} chars (~${tokens} tok / ${percent})` +
+          ` | total in/out/cache ${this.input}/${this.output}/${this.cache} $${this.cost.toFixed(4)} | elapsed ${elapsed}s]`);
+      }
+    }
+    return messages.map((m): AgentMessage => {
+      if (m.role !== "user" && m.role !== "toolResult") return m;
+      const line = this.lines.get(identity(m));
+      if (!line) return m;
+      if (typeof m.content === "string") return { ...m, role: "user", content: m.content + "\n" + line };
+      const content = [...m.content];
+      const end = content.at(-1);
+      if (end?.type === "text") content[content.length - 1] = { ...end, text: end.text + "\n" + line };
+      else content.push({ type: "text", text: line });
+      return { ...m, content };
+    });
+  }
+}
 
 const imageTypes = new Map([
   [".png", "image/png"], [".jpg", "image/jpeg"], [".jpeg", "image/jpeg"],
@@ -70,7 +164,11 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
 }
 
 export function buildFreehandSystemPrompt(transcriptPath: string): string {
-  return `You are Freehand. Your only tool is bash.
-Your editable context is the JSON message array in ${transcriptPath}. Edits apply on the next request. Keep tool calls paired with their results.
-To view a local image, add { "type": "image_file", "path": "..." } to a user message's content array.`;
+  return `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+
+Tool: bash.
+
+Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep tool calls paired with their results. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
+
+After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
 }

@@ -5,17 +5,22 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
-import { createHubServer } from "../packages/hub/src/server.ts";
+import { Registry } from "../packages/hub/src/registry.ts";
+import { startBridge } from "../packages/pi-freehand-ext/src/bridge.ts";
+import { parseSessionId, type HubEvent } from "../packages/protocol/src/index.ts";
+import { isAllowedOrigin } from "../packages/hub/src/security.ts";
+import { createHubServer, type HeadlessSessionOptions } from "../packages/hub/src/server.ts";
 
-const PI_DIST = "/home/agent/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist";
 const {
   createAgentSession,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   ModelRuntime,
-} = await import(`${PI_DIST}/index.js`);
+} = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
 
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -49,7 +54,7 @@ async function startMockOpenAI(replies: string[]) {
   };
 }
 
-function makeMockModel(baseUrl: string) {
+function makeMockModel(baseUrl: string): HeadlessSessionOptions["model"] {
   return {
     id: "mock-local",
     name: "Mock Local",
@@ -187,6 +192,26 @@ test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DN
     JSON.stringify({ kind: "ping" }),
   );
   assert.equal(rCsrf.status, 403);
+
+  const local = { host: hub.host, port: hub.port };
+  const headers = { Cookie: cookieHeader, Host: `127.0.0.1:${hub.port}` };
+  assert.match(String(rCookieOk.headers["content-security-policy"]), /frame-ancestors 'none'/);
+  assert.equal((await httpRequest({ ...local, path: "/index.html/foo", headers })).status, 404);
+  for (const path of ["/api/sessions", "/api/sessions/test/commands"]) {
+    const post = { ...local, path, method: "POST" };
+    assert.equal((await httpRequest({ ...post, headers: {
+      ...headers, Origin: "http://127.0.0.1:3000", "Content-Type": "application/json",
+    } }, "{}")).status, 403);
+    assert.equal((await httpRequest({ ...post, headers: {
+      ...headers, "Content-Type": "text/plain",
+    } }, "{}")).status, 415);
+  }
+  assert.ok(isAllowedOrigin("http://localhost:80", "LOCALHOST"));
+  assert.ok(isAllowedOrigin("https://localhost", "localhost:443", [], true, "https"));
+  assert.ok(!isAllowedOrigin("http://localhost:443", "localhost:443", [], true, "https"));
+  assert.ok(!isAllowedOrigin("https://localhost:80", "localhost:80"));
+  assert.ok(!isAllowedOrigin("http://alias:3000", "localhost:7420", ["alias:3000"]));
+  assert.ok(isAllowedOrigin("http://alias:7420", "localhost:7420", ["alias:7420"]));
 });
 
 test("M2.2 live TUI socket discovery, bidirectional prompt+image proxy, and SSE Last-Event-ID resume", async (t) => {
@@ -232,7 +257,10 @@ test("M2.2 live TUI socket discovery, bidirectional prompt+image proxy, and SSE 
     sessionManager: sm,
   });
   await session.bindExtensions({});
-  t.after(() => session.dispose());
+  t.after(async () => {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  });
 
   const hub = await createHubServer({
     host: "127.0.0.1",
@@ -313,6 +341,27 @@ test("M2.2 live TUI socket discovery, bidirectional prompt+image proxy, and SSE 
     (m: any) => Array.isArray(m.content) && m.content.some((p: any) => p.type === "image_url"),
   );
   assert.equal(sentHasImg, true);
+
+  // A cursor from a previous bridge must yield current history immediately.
+  const response = await fetch(`http://127.0.0.1:${hub.port}/api/sessions/${sessionId}/events`, {
+    headers: { ...authHeaders, "Last-Event-ID": "999999" }, signal: AbortSignal.timeout(3000),
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let frame = "";
+  try {
+    while (!frame.includes("\n\n")) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      frame += value;
+    }
+  } finally {
+    await reader.cancel();
+  }
+  const snapshot = JSON.parse(frame.split("\n").find(line => line.startsWith("data:"))!.slice(5));
+  assert.equal(snapshot.kind, "snapshot");
+  assert.ok(snapshot.seq >= sseEvents.at(-1)!.id && snapshot.seq < 999999);
+  assert.equal(snapshot.messages.at(-1).role, "assistant");
 
   // Verify Last-Event-ID replays strictly events after cursor without duplicating earlier IDs
   const firstId = sseEvents[0]!.id;
@@ -428,4 +477,61 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
   }
   assert.equal(mock.captured.length, 1);
   assert.ok(JSON.stringify(mock.captured[0].messages).includes("Ping headless worker"));
+});
+
+function testBridge(runtimeDir: string, id: ReturnType<typeof parseSessionId>) {
+  return startBridge({
+    runtimeDir,
+    getSession: () => ({
+      id, cwd: runtimeDir, name: id, ownerKind: "tui-attached", sessionFile: "", transcriptPath: "",
+      model: "", thinkingLevel: "off", isStreaming: false, updatedAt: 0,
+    }),
+    getMessages: () => [],
+    onPrompt() {}, onAbort() {}, async onSetModel() {}, onSetThinkingLevel() {},
+  });
+}
+
+test("M2.4 live socket directory must be private and cannot be a symlink", async (t) => {
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-dir-"));
+  const live = path.join(runtimeDir, "live");
+  const registry = new Registry(runtimeDir, path.join(runtimeDir, "sessions"));
+  t.after(() => registry.close());
+  const id = parseSessionId("private");
+  const start = () => testBridge(runtimeDir, id);
+  fs.mkdirSync(live);
+  fs.chmodSync(live, 0o755);
+  await assert.rejects(start, /Unsafe live socket directory/);
+  await assert.rejects(registry.scanLive(), /Unsafe live socket directory/);
+  assert.equal(fs.lstatSync(live).mode & 0o777, 0o755);
+  fs.renameSync(live, live + "-target");
+  fs.chmodSync(live + "-target", 0o700);
+  fs.symlinkSync(live + "-target", live);
+  await assert.rejects(start, /Unsafe live socket directory/);
+  await assert.rejects(registry.connect(id), /Unsafe live socket directory/);
+});
+
+test("M2.5 evicted cursors resync edited history and retain tool identity", async (t) => {
+  const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ring-"));
+  const id = parseSessionId("ring");
+  const bridge = await testBridge(runtimeDir, id);
+  const registry = new Registry(runtimeDir, path.join(runtimeDir, "sessions"));
+  t.after(async () => {
+    await registry.close();
+    await bridge.close();
+  });
+  await registry.connect(id);
+  const owner = registry.live.get(id)!;
+  for (let seq = 2; seq <= 2002; seq++) {
+    owner.publish({ kind: "status", seq, model: "mock", thinkingLevel: "off", isStreaming: false });
+  }
+  const edited = { role: "user", content: "edited" };
+  owner.publish({ kind: "context_edited", seq: 2003, status: "adopted", beforeLen: 0, afterLen: 1, messages: [edited] });
+  const result = { role: "toolResult", toolName: "bash", toolCallId: "call", content: [], timestamp: 42 };
+  owner.publish({ kind: "message_sealed", seq: 2004, messageId: "result", ...result });
+  const received: HubEvent[] = [];
+  const unsubscribe = owner.subscribe(1, event => { if (event) received.push(event); });
+  assert.deepEqual(received, [{ kind: "snapshot", seq: 2004, session: owner.session, messages: [edited, result] }]);
+  owner.publish({ kind: "status", seq: 2005, model: "new", thinkingLevel: "off", isStreaming: false });
+  assert.deepEqual(received.map(event => event.seq), [2004, 2005]);
+  unsubscribe();
 });

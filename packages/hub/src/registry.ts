@@ -1,3 +1,4 @@
+import { checkLiveDir } from "../../protocol/src/live-dir.ts";
 import { lstatSync, unlinkSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import net from "node:net";
@@ -6,29 +7,33 @@ import { isSessionId, parseHubCommand, parseSessionDescriptor,
   type HubEvent, type SessionDescriptor, type SessionId } from "../../protocol/src/index.ts";
 
 async function readArchive(sessionFile: string, messages?: unknown[]): Promise<SessionDescriptor | undefined> {
-  await using file = await open(sessionFile);
+  const file = await open(sessionFile);
   let id: SessionId | undefined;
   let cwd = "", name = "", updatedAt = 0, model = "", thinkingLevel = "";
-  for await (const line of file.readLines()) {
-    let entry;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (!entry || typeof entry !== "object") continue;
-    if (entry.type === "session" && isSessionId(entry.id) && typeof entry.cwd === "string") {
-      id = entry.id;
-      cwd = entry.cwd;
-      name = typeof entry.name === "string" ? entry.name : id;
-      updatedAt = Date.parse(entry.timestamp) || 0;
-    } else if (entry.type === "session_info" && typeof entry.name === "string") {
-      name = entry.name;
-    } else if (entry.type === "message" && typeof entry.message?.role === "string") {
-      messages?.push(entry.message);
-      updatedAt = Number.isFinite(entry.message.timestamp) ? entry.message.timestamp :
-        Date.parse(entry.timestamp) || updatedAt;
-    } else if (entry.type === "model_change") {
-      model = `${entry.provider}/${entry.modelId}`;
-    } else if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") {
-      thinkingLevel = entry.thinkingLevel;
+  try {
+    for await (const line of file.readLines()) {
+      let entry;
+      try { entry = JSON.parse(line); } catch { continue; }
+      if (!entry || typeof entry !== "object") continue;
+      if (entry.type === "session" && isSessionId(entry.id) && typeof entry.cwd === "string") {
+        id = entry.id;
+        cwd = entry.cwd;
+        name = typeof entry.name === "string" ? entry.name : id;
+        updatedAt = Date.parse(entry.timestamp) || 0;
+      } else if (entry.type === "session_info" && typeof entry.name === "string") {
+        name = entry.name;
+      } else if (entry.type === "message" && typeof entry.message?.role === "string") {
+        messages?.push(entry.message);
+        updatedAt = Number.isFinite(entry.message.timestamp) ? entry.message.timestamp :
+          Date.parse(entry.timestamp) || updatedAt;
+      } else if (entry.type === "model_change") {
+        model = `${entry.provider}/${entry.modelId}`;
+      } else if (entry.type === "thinking_level_change" && typeof entry.thinkingLevel === "string") {
+        thinkingLevel = entry.thinkingLevel;
+      }
     }
+  } finally {
+    await file.close();
   }
   return id && cwd ? {
     id, cwd, name, updatedAt, model, thinkingLevel, sessionFile,
@@ -67,8 +72,10 @@ class LiveSession {
     if (event.seq <= this.latest) return;
     this.latest = event.seq;
     if (event.kind === "message_sealed") {
-      const { role, content, timestamp } = event;
-      this.messages.push({ role, content, timestamp });
+      const { role, content, timestamp, toolName, toolCallId } = event;
+      this.messages.push({ role, content, timestamp, toolName, toolCallId });
+    } else if (event.kind === "context_edited" && event.status === "adopted" && Array.isArray(event.messages)) {
+      this.messages = [...event.messages];
     } else if (event.kind === "status") {
       const { model, thinkingLevel, isStreaming } = event;
       this.session = { ...this.session, model, thinkingLevel, isStreaming };
@@ -84,13 +91,18 @@ class LiveSession {
   }
 
   subscribe(cursor: number, notify: Listener) {
+    const oldestSeq = this.events[this.next]!.seq;
+    if (cursor === 0 || cursor > this.latest || cursor < oldestSeq - 1) {
+      cursor = this.latest;
+      notify({ kind: "snapshot", seq: cursor, session: this.session, messages: [...this.messages] });
+    }
     const deliver: Listener = event => {
       if (!event || event.seq > cursor) {
         if (event) cursor = event.seq;
         notify(event);
       }
     };
-    for (let i = 0; i < this.events.length; i++) {
+    for (let i = 0; cursor < this.latest && i < this.events.length; i++) {
       deliver(this.events[(this.next + i) % capacity]!);
     }
     this.listeners.add(deliver);
@@ -117,6 +129,7 @@ export class Registry {
   }
 
   async scanLive() {
+    if (!checkLiveDir(this.liveDir)) return;
     const files = await readdir(this.liveDir, { withFileTypes: true }).catch(missingDirectory);
     await Promise.all(files.map(file => {
       const id = file.name.slice(0, -5);
@@ -136,6 +149,7 @@ export class Registry {
 
   private probe(id: SessionId): Promise<void> {
     return new Promise(resolve => {
+      if (!checkLiveDir(this.liveDir)) return resolve();
       const file = path.join(this.liveDir, id + ".sock");
       const original = lstatSync(file, { throwIfNoEntry: false });
       if (!original?.isSocket()) return resolve();
@@ -146,6 +160,7 @@ export class Registry {
       socket.on("error", (error: NodeJS.ErrnoException) => {
         if (error.code !== "ECONNREFUSED") return;
         try {
+          if (!checkLiveDir(this.liveDir)) return;
           const current = lstatSync(file, { throwIfNoEntry: false });
           if (current?.isSocket() && current.dev === original.dev && current.ino === original.ino) {
             unlinkSync(file);

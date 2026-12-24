@@ -514,6 +514,7 @@ main.chat-stage {
 }
 
 .vlist-row {
+  pointer-events: auto;
   position: absolute;
   left: 0;
   right: 0;
@@ -527,10 +528,6 @@ main.chat-stage {
   font-size: 12px;
   color: var(--text);
   contain: layout style;
-}
-
-.vlist-row:nth-child(even) {
-  background: rgba(255, 255, 255, 0.02);
 }
 
 .vlist-row .row-index {

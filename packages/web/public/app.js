@@ -30,8 +30,14 @@
     const response = await fetch("/api/sessions" + path, body && {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || response.statusText);
+    const text = await response.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(`Unexpected response (HTTP ${response.status}): ${text.trim().slice(0, 200) || response.statusText}`);
+    }
+    if (!response.ok) throw new Error(data?.error || response.statusText);
     return data;
   }
 
@@ -156,7 +162,8 @@
     if (message.role === "toolResult") {
       // Pi also seals tool output as a message. Keep large logs out of the prose renderer.
       const output = parts.filter(p => p?.type === "text").map(p => p.text).join("\n");
-      const tool = view.completed.shift() || toolCard(message.toolName || "Tool", "", target.say);
+      const tool = view.completed.get(message.toolCallId) || toolCard(message.toolName || "Tool", "", target.say);
+      view.completed.delete(message.toolCallId);
       if (output && (!tool.lines.length || tool.previewOnly)) {
         tool.lines.length = 0;
         tool.partial = false;
@@ -212,13 +219,23 @@
     else tool.list?.appendLines(rows);
   }
 
+  function replaceHistory(history) {
+    cancelAnimationFrame(view.active?.frame);
+    view.active = null;
+    messages.replaceChildren();
+    outline.replaceChildren();
+    view.tools.clear();
+    view.completed.clear();
+    history.forEach(seal);
+  }
+
   function receive(event) {
     const bottom = follow();
     const tool = view.tools.get(event.toolCallId);
     switch (event.kind) {
       case "snapshot":
         Object.assign(view.session, event.session);
-        event.messages.forEach(seal);
+        replaceHistory(event.messages);
         controls();
         sessionList();
         break;
@@ -243,10 +260,11 @@
         }
         tool.count.textContent = (event.isError ? "Failed · " : "") + event.totalLines + " lines";
         tool.finished = true;
-        view.completed.push(tool);
+        view.completed.set(event.toolCallId, tool);
         view.tools.delete(event.toolCallId);
         break;
       case "context_edited":
+        if (event.status === "adopted" && Array.isArray(event.messages)) replaceHistory(event.messages);
         messages.append(element("small", "banner " + (event.status === "adopted" ? "info" : "warning"),
           `Context edit ${event.status} (${event.beforeLen} → ${event.afterLen}) ${event.note || ""}`));
         break;
@@ -266,7 +284,7 @@
       try {
         const event = JSON.parse(ev.data);
         const seq = Number(ev.lastEventId || event.seq);
-        if (seq <= current.lastSeq) return;
+        if (event.kind !== "snapshot" && seq <= current.lastSeq) return;
         receive(event);
         current.lastSeq = seq;
       } catch (error) {
@@ -295,7 +313,7 @@
     const draft = drafts.get(session.id) || { text: "", images: [], reading: 0, sending: false };
     drafts.set(session.id, draft);
     const current = view = { session, draft, archived: state(session) === "archived",
-      path: encodeURIComponent(session.id), tools: new Map(), completed: [], lastSeq: 0 };
+      path: encodeURIComponent(session.id), tools: new Map(), completed: new Map(), lastSeq: 0 };
     input.value = draft.text;
     previews();
     controls();

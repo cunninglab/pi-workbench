@@ -1,3 +1,4 @@
+import { checkLiveDir } from "../../protocol/src/live-dir.ts";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -62,7 +63,7 @@ export async function startBridge(options: BridgeOptions): Promise<{
     : path.join(options.runtimeDir, "live");
   const id = parseSessionId(options.getSession().id);
   const socketPath = path.join(liveDir, `${id}.sock`);
-  await fs.promises.mkdir(liveDir, { recursive: true, mode: 0o700 });
+  checkLiveDir(liveDir, true);
   await removeStaleSocket(socketPath);
 
   const clients = new Set<net.Socket>();
@@ -173,6 +174,7 @@ export async function startBridge(options: BridgeOptions): Promise<{
   }
 
   await new Promise<void>((resolve, reject) => {
+    if (!checkLiveDir(liveDir)) throw new Error("Missing live socket directory");
     server.once("error", reject);
     server.listen(socketPath, () => {
       server.off("error", reject);

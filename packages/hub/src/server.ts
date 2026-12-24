@@ -1,3 +1,4 @@
+import type { CreateAgentSessionOptions } from "@earendil-works/pi-coding-agent";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -8,8 +9,8 @@ import { Registry, readArchivedHistory } from "./registry.ts";
 import { Spawner } from "./spawner.ts";
 
 export interface HeadlessSessionOptions {
-  readonly modelRuntime?: unknown;
-  readonly model?: unknown;
+  readonly modelRuntime?: CreateAgentSessionOptions["modelRuntime"];
+  readonly model?: CreateAgentSessionOptions["model"];
   readonly agentDir?: string;
   readonly noExternalResources?: boolean;
 }
@@ -59,7 +60,7 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
     throw new TypeError("Invalid cookie token");
   }
   const registry = new Registry(options.runtimeDir ?? path.dirname(resolveLiveSocketDir()),
-    options.sessionsDir ?? path.join(os.homedir(), ".pi/agent/sessions"));
+    options.sessionsDir ?? path.join(process.env.PI_CODING_AGENT_DIR ?? path.join(os.homedir(), ".pi", "agent"), "sessions"));
   const spawner = new Spawner(registry, options);
   const resuming = new Set<SessionId>();
   const streams = new Set<ServerResponse>();
@@ -95,14 +96,15 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (!isAllowedHost(headers.host, host, port, options.allowHosts) ||
+    res.setHeader("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'");
+    const secure = options.trustProxy && headers["x-forwarded-proto"] === "https";
+    if (!isAllowedHost(headers.host, host, port, options.allowHosts, secure ? 443 : 80) ||
         (["POST", "PUT", "DELETE", "PATCH"].includes(method ?? "") &&
-         !isAllowedOrigin(headers.origin, headers.host, options.allowHosts))) {
+         !isAllowedOrigin(headers.origin, headers.host, options.allowHosts, options.trustProxy, headers["x-forwarded-proto"]))) {
       return json(res, 403, { error: "Forbidden" });
     }
     const url = new URL(req.url ?? "/", "http://localhost");
     if (method === "GET" && url.pathname === "/" && matchesToken(url.searchParams.get("token"), token)) {
-      const secure = options.trustProxy && headers["x-forwarded-proto"] === "https";
       res.writeHead(302, {
         Location: "/",
         "Set-Cookie": `she_pi_token=${token}; HttpOnly; SameSite=Strict; Path=/${secure ? "; Secure" : ""}`,
@@ -118,11 +120,15 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
       }
     }
     if (!authenticated(headers, token)) return json(res, 401, { error: "Unauthorized" });
+    const route = /^\/api\/sessions\/([^/]+)\/(history|commands|events)$/.exec(pathname);
+    if (method === "POST" && (pathname === "/api/sessions" || route?.[2] === "commands") &&
+        !/^application\/json\s*(?:;|$)/i.test(headers["content-type"] ?? "")) {
+      return json(res, 415, { error: "Expected application/json" });
+    }
     if (pathname === "/api/sessions") {
       if (method === "GET") return json(res, 200, { sessions: await registry.list() });
       if (method === "POST") return create(req, res);
     }
-    const route = /^\/api\/sessions\/([^/]+)\/(history|commands|events)$/.exec(pathname);
     const id = route?.[1];
     const action = route?.[2];
     if (isSessionId(id)) {
@@ -147,7 +153,9 @@ export async function createHubServer(options: HubServerOptions = {}): Promise<H
         res.writeHead(200, { "Content-Type": "text/event-stream", "X-Accel-Buffering": "no" });
         res.flushHeaders();
         streams.add(res);
-        const keepAlive = setInterval(() => res.write(": keepalive\n\n"), 15000);
+        const keepAlive = setInterval(() => {
+          if (!res.writableEnded && !res.destroyed) res.write(": keepalive\n\n");
+        }, 15000);
         const unsubscribe = owner.subscribe(cursor, event => {
           if (!event) res.end();
           else res.write(`id: ${event.seq}\ndata: ${JSON.stringify(event)}\n\n`);

@@ -5,19 +5,20 @@ import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { spawn } from "node:child_process";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
 import { createHubServer } from "../packages/hub/src/server.ts";
 import { parseSessionId } from "../packages/protocol/src/index.ts";
 
-const PI_DIST = "/home/agent/.pi/agent/install/releases/1.10.0/node_modules/@earendil-works/pi-coding-agent/dist";
 const {
   createAgentSession,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
   ModelRuntime,
-} = await import(`${PI_DIST}/index.js`);
+} = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const WEB_DIR = path.join(ROOT, "packages/web/public");
@@ -205,7 +206,10 @@ test("E2E.1+2 Desktop (1440x900) & Mobile (390x844) full round-trip via Hub + Pi
     sessionManager: sm,
   });
   await session.bindExtensions({});
-  t.after(() => session.dispose());
+  t.after(async () => {
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    session.dispose();
+  });
 
   const hub = await createHubServer({
     host: "127.0.0.1",
@@ -330,7 +334,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-e2e-stress-"));
   const runtimeDir = path.join(tmp, "rt");
   const liveDir = path.join(runtimeDir, "live");
-  fs.mkdirSync(liveDir, { recursive: true });
+  fs.mkdirSync(liveDir, { recursive: true, mode: 0o700 });
   const sid = parseSessionId("stress-10k");
   const sockPath = path.join(liveDir, `${sid}.sock`);
 
@@ -365,6 +369,8 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
       send({ kind: "tool_delta", toolCallId: "big_bash", chunk });
     }
     send({ kind: "tool_end", toolCallId: "big_bash", isError: false, exitCode: 0, totalLines: 10000, preview: "done" });
+    send({ kind: "message_sealed", role: "toolResult", toolName: "bash", toolCallId: "big_bash",
+      messageId: "big-result", timestamp: Date.now(), content: [{ type: "text", text: tenThousandLines }] });
     for (let s = 1; s <= 24; s++) {
       send({
         kind: "message_sealed",
@@ -434,6 +440,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
         return {
           sawSection24: document.body.textContent.includes("Stress Section 24"),
           vlistPresent: !!vlist,
+          pointerEvents: getComputedStyle(document.querySelector(".vlist-row")).pointerEvents,
           vrows,
           sawLine10000,
           p50Ms: +deltas[Math.floor(deltas.length * 0.5)].toFixed(2),
@@ -449,6 +456,7 @@ test("E2E.3 10,000+ line virtualized tool output stress & smooth scrolling in Ch
 
   const m = perfRes.result.value;
   assert.equal(m.sawSection24, true);
+  assert.equal(m.pointerEvents, "auto");
   assert.equal(m.vlistPresent, true, "Expanded 10k-line tool card must render inside .vlist");
   assert.equal(m.sawLine10000, true, "Scrolling virtualized list to bottom must render line 10000");
   assert.ok(m.vrows > 0 && m.vrows < 120, `10,000-line tool card must virtualize rows, got ${m.vrows} DOM rows`);

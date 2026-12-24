@@ -8,8 +8,9 @@ const imageTypes = new Map([
   [".webp", "image/webp"], [".gif", "image/gif"],
 ]);
 
-function readImage(file: unknown): ImageContent {
-  if (typeof file !== "string") throw new Error("image_file requires a path");
+function readImage(value: unknown, cwd: string): ImageContent {
+  if (typeof value !== "string") throw new Error("image_file requires a path");
+  const file = path.resolve(cwd, value);
   const mimeType = imageTypes.get(path.extname(file).toLowerCase());
   if (!mimeType) throw new Error("Unsupported image_file extension");
   const stat = fs.statSync(file);
@@ -20,7 +21,7 @@ function readImage(file: unknown): ImageContent {
   const header = bytes.toString("latin1", 0, 12);
   const matches = (mimeType === "image/png" && header.startsWith("\x89PNG\r\n\x1a\n")) ||
     (mimeType === "image/jpeg" && header.startsWith("\xff\xd8\xff")) ||
-    (mimeType === "image/webp" && header.startsWith("RIFF") && header.endsWith("WEBP")) ||
+    (mimeType === "image/webp" && bytes.length >= 12 && header.startsWith("RIFF") && header.slice(8, 12) === "WEBP") ||
     (mimeType === "image/gif" && /^GIF8[79]a/.test(header));
   if (!matches) throw new Error(`image_file does not match ${mimeType}`);
   return { type: "image", mimeType, data: bytes.toString("base64") };
@@ -30,7 +31,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function validateAndNormalizeTranscript(rawItems: unknown): AgentMessage[] {
+export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.cwd()): AgentMessage[] {
   if (!Array.isArray(rawItems)) throw new Error("Transcript must be a JSON array");
   const pending = new Set<string>();
   const messages = rawItems.map((item: unknown, index) => {
@@ -52,7 +53,7 @@ export function validateAndNormalizeTranscript(rawItems: unknown): AgentMessage[
       if (!record(block) || typeof block.type !== "string") {
         throw new Error(`Invalid content block at message ${index}`);
       }
-      if (block.type === "image_file") return readImage(block.path);
+      if (block.type === "image_file") return readImage(block.path, cwd);
       if (block.type === "toolCall") {
         if (item.role !== "assistant" || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {

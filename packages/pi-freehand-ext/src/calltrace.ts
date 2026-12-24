@@ -132,6 +132,33 @@ function prune(base: string, current: string) {
   }
 }
 
+function toolName(tool: unknown): string | undefined {
+  if (!tool || typeof tool !== "object") return undefined;
+  const candidate = tool as { name?: unknown; function?: { name?: unknown } };
+  const name = candidate.function?.name ?? candidate.name;
+  return typeof name === "string" ? name : undefined;
+}
+
+function declaredTools(body: Record<string, unknown>, list: unknown): string[] {
+  const names: string[] = [];
+  const collect = (arr: unknown) => {
+    if (!Array.isArray(arr)) return;
+    for (const tool of arr) {
+      const name = toolName(tool);
+      if (name && !names.includes(name)) names.push(name);
+    }
+  };
+  collect(body.tools);
+  if (Array.isArray(list)) {
+    for (const item of list) {
+      if (item && typeof item === "object" && (item as { type?: unknown }).type === "additional_tools") {
+        collect((item as { tools?: unknown }).tools);
+      }
+    }
+  }
+  return names;
+}
+
 export class CallTrace {
   private readonly blobs: string;
   private readonly requests: string;
@@ -193,7 +220,7 @@ export class CallTrace {
       const list = body[key];
       const items = Array.isArray(list) ? list.map(item => this.put(item)) : [];
       if (Array.isArray(list)) body[key] = "<items>";
-      const tools = Array.isArray(body.tools) ? body.tools.map(tool => tool?.function?.name ?? tool?.name) : [];
+      const tools = declaredTools(body, list);
       append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools,
         key: Array.isArray(list) ? key : undefined, items, frame: this.put(body) }));
       this.pending = { ts };

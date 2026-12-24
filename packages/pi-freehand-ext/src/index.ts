@@ -269,9 +269,25 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     pi.on("before_provider_request", ({ payload }) => {
       if (!active) return;
       let outgoing = payload;
-      if (payload && typeof payload === "object" && "tools" in payload && Array.isArray(payload.tools)) {
-        const tools = payload.tools.filter(tool => (tool?.function?.name ?? tool?.name) === "bash");
-        if (tools.length !== payload.tools.length) outgoing = { ...payload, tools };
+      if (payload && typeof payload === "object") {
+        const record = payload as Record<string, unknown>;
+        if (Array.isArray(record.tools)) {
+          const tools = record.tools.filter(tool => (tool?.function?.name ?? tool?.name) === "bash");
+          if (tools.length !== record.tools.length) outgoing = { ...record, tools };
+        }
+        if (Array.isArray(record.input)) {
+          let changed = false;
+          const input = record.input.map(item => {
+            if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "additional_tools") return item;
+            const rec = item as { tools?: unknown };
+            if (!Array.isArray(rec.tools)) return item;
+            const tools = rec.tools.filter(tool => (tool?.function?.name ?? tool?.name) === "bash");
+            if (tools.length === rec.tools.length) return item;
+            changed = true;
+            return { ...item, tools };
+          });
+          if (changed) outgoing = { ...(outgoing as Record<string, unknown>), input };
+        }
       }
       trace?.request(outgoing);
       if (outgoing !== payload) return outgoing;

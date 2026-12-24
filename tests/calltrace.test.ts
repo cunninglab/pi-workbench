@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
+import { CallTrace } from "../packages/pi-freehand-ext/src/calltrace.ts";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 
 const piSdk: any = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
@@ -205,4 +206,74 @@ test("CT.2 calltrace respects enableTrace=false / SHE_PI_TRACE=0 and never crash
   await sB.prompt("hello resilient");
   const lastAssistant = sB.messages.findLast((m: any) => m.role === "assistant");
   assert.ok(JSON.stringify(lastAssistant).includes("Still works on bad traceDir"));
+});
+
+test("CT.3 calltrace and before_provider_request handle Responses API input additional_tools", async () => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-3-"));
+  const traceDir = path.join(workDir, "traces");
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "responses-test");
+  assert.ok(trace, "CallTrace.start should return an instance");
+
+  trace.request({
+    model: "gpt-6.2-sol",
+    input: [
+      {
+        type: "additional_tools",
+        role: "developer",
+        tools: [
+          { type: "function", name: "bash", parameters: {} },
+          { type: "function", name: "agent", parameters: {} },
+        ],
+      },
+      { role: "user", content: "hi" },
+    ],
+  });
+
+  const reqLine = JSON.parse(fs.readFileSync(path.join(traceDir, "responses-test", "requests.jsonl"), "utf8").trim());
+  assert.deepEqual(reqLine.tools, ["bash", "agent"], "calltrace must extract tool names from input additional_tools");
+
+  // Also verify before_provider_request strips non-bash tools inside input additional_tools before tracing
+  const handlers = new Map<string, Function>();
+  const fakePi: any = {
+    events: { emit() {}, on() {} },
+    on(name: string, fn: Function) { handlers.set(name, fn); },
+    setActiveTools() {},
+    getThinkingLevel: () => "medium",
+    appendEntry() {},
+  };
+  createShePiExtension({
+    transcriptPath: path.join(workDir, "transcript.json"),
+    runtimeDir: path.join(workDir, "rt"),
+    traceDir,
+    enableBridge: false,
+    enableTrace: true,
+  })(fakePi);
+  await handlers.get("session_start")!({}, {
+    cwd: workDir,
+    isIdle: () => true,
+    sessionManager: {
+      getSessionId: () => "responses-filter",
+      getSessionFile: () => "",
+      getBranch: () => [],
+      buildSessionProjection: () => ({ messages: [], entries: [] }),
+    },
+  });
+  const filtered = handlers.get("before_provider_request")!({
+    payload: {
+      model: "gpt-6.2-sol",
+      input: [
+        {
+          type: "additional_tools",
+          role: "developer",
+          tools: [
+            { type: "function", name: "bash", parameters: {} },
+            { type: "function", name: "agent", parameters: {} },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(filtered.input[0].tools.map((t: any) => t.name), ["bash"]);
+  const filteredReq = JSON.parse(fs.readFileSync(path.join(traceDir, "responses-filter", "requests.jsonl"), "utf8").trim());
+  assert.deepEqual(filteredReq.tools, ["bash"]);
 });

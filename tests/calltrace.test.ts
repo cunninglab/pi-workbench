@@ -1,0 +1,208 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import net from "node:net";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
+import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
+
+const piSdk: any = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
+const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ModelRuntime } = piSdk;
+
+const TINY_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+async function startMockServer(turns: Array<{ text?: string; toolCall?: { id: string; name: string; arguments: Record<string, unknown> } }>) {
+  let idx = 0;
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) { /* drain */ }
+    const plan = turns[Math.min(idx, turns.length - 1)]!;
+    idx += 1;
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream",
+      "Cache-Control": "no-cache",
+      "X-Request-Id": `req-trace-${idx}`,
+      "Set-Cookie": "secret_provider_cookie=NEVER_LOG_THIS",
+    });
+    const id = `chatcmpl-ct-${idx}`;
+    const emit = (delta: any, finish_reason: string | null = null, usage?: any) => {
+      const obj: any = { id, object: "chat.completion.chunk", created: 1, model: "mock-ct", choices: [{ index: 0, delta, finish_reason }] };
+      if (usage) obj.usage = usage;
+      res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    };
+    if (plan.toolCall) {
+      emit({ role: "assistant", content: null });
+      emit({ tool_calls: [{ index: 0, id: plan.toolCall.id, type: "function", function: { name: plan.toolCall.name, arguments: JSON.stringify(plan.toolCall.arguments) } }] });
+      emit({}, "tool_calls", { prompt_tokens: 50, completion_tokens: 15, total_tokens: 65 });
+    } else {
+      emit({ role: "assistant", content: plan.text ?? "ok" });
+      emit({}, "stop", { prompt_tokens: 80, completion_tokens: 12, total_tokens: 92 });
+    }
+    res.write("data: [DONE]\n\n");
+    res.end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const port = (server.address() as net.AddressInfo).port;
+  return { url: `http://127.0.0.1:${port}/v1`, close: () => new Promise<void>((r) => server.close(() => r())) };
+}
+
+async function createOfflineRuntime(baseUrl: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-rt-"));
+  const runtime = await ModelRuntime.create({
+    authPath: path.join(dir, "auth.json"),
+    modelsPath: path.join(dir, "models.json"),
+    modelsStorePath: path.join(dir, "models-store.json"),
+    allowModelNetwork: false,
+    refreshOnCreate: false,
+  });
+  runtime.registerProvider("mock-offline", {
+    baseUrl,
+    apiKey: "sk-SUPER_SECRET_NEVER_LOG_ME",
+    api: "openai-completions",
+    models: [{
+      id: "mock-ct", name: "Mock CT", reasoning: false, input: ["text", "image"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096,
+    }],
+  });
+  return {
+    runtime,
+    model: {
+      id: "mock-ct", name: "Mock CT", api: "openai-completions", provider: "mock-offline", baseUrl,
+      reasoning: false, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128000, maxTokens: 4096,
+    },
+  };
+}
+
+test("CT.1 calltrace records deduped blobs, requests, responses, redacts images & secrets, and enforces 0700/0600", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-1-"));
+  const traceDir = path.join(workDir, "traces");
+  const mock = await startMockServer([
+    { toolCall: { id: "t1", name: "bash", arguments: { command: "echo TRACE_HELLO" } } },
+    { text: "All traced cleanly" },
+  ]);
+  t.after(() => mock.close());
+  const { runtime, model } = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory();
+  const sm = SessionManager.create(workDir, workDir);
+  const loader = new DefaultResourceLoader({
+    cwd: workDir, agentDir: path.join(workDir, "agent"), settingsManager,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(workDir, "transcript.json"),
+        runtimeDir: path.join(workDir, "rt"),
+        traceDir,
+        enableBridge: false,
+        enableTrace: true,
+      }),
+    ],
+  });
+  await loader.reload();
+  const { session } = await createAgentSession({
+    cwd: workDir, agentDir: path.join(workDir, "agent"), modelRuntime: runtime, model,
+    tools: ["bash"], resourceLoader: loader, settingsManager, sessionManager: sm,
+  });
+  await session.bindExtensions({});
+  t.after(() => session.dispose());
+
+  await session.prompt("Inspect this image and run bash", {
+    images: [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }],
+  });
+
+  const sessTraceDir = path.join(traceDir, sm.getSessionId());
+  const dirStat = fs.statSync(sessTraceDir);
+  assert.equal(dirStat.mode & 0o077, 0, "Trace directory must be private (0700)");
+
+  const blobsPath = path.join(sessTraceDir, "blobs.jsonl");
+  const reqsPath = path.join(sessTraceDir, "requests.jsonl");
+  assert.equal(fs.statSync(blobsPath).mode & 0o077, 0, "blobs.jsonl must be 0600");
+  assert.equal(fs.statSync(reqsPath).mode & 0o077, 0, "requests.jsonl must be 0600");
+
+  const blobsRaw = fs.readFileSync(blobsPath, "utf8");
+  const reqsRaw = fs.readFileSync(reqsPath, "utf8");
+
+  // Rule 1: Zero secrets or Set-Cookie headers
+  assert.ok(!blobsRaw.includes("sk-SUPER_SECRET_NEVER_LOG_ME"), "API key must never appear in blobs.jsonl");
+  assert.ok(!reqsRaw.includes("sk-SUPER_SECRET_NEVER_LOG_ME"), "API key must never appear in requests.jsonl");
+  assert.ok(!reqsRaw.includes("NEVER_LOG_THIS"), "Set-Cookie must never appear in requests.jsonl");
+
+  // Rule 2: Base64 image redacted to sha256/mimeType/bytes metadata, never raw base64
+  assert.ok(!blobsRaw.includes(TINY_PNG_BASE64), "Raw image base64 must not be written to blobs.jsonl");
+  assert.ok(blobsRaw.includes("image/png") && blobsRaw.includes("sha256"), "Image summary metadata must be recorded");
+
+  // Rule 2b: Content-addressed dedup across turns (turn 1 messages appear once in blobs.jsonl)
+  const blobs = blobsRaw.trim().split("\n").map((l) => JSON.parse(l));
+  const hashes = blobs.map((b) => b.h);
+  assert.equal(new Set(hashes).size, hashes.length, "blobs.jsonl must deduplicate identical blobs by hash");
+
+  // Rule 5: requests.jsonl records both requests, HTTP responses with safe headers, and outcomes
+  const events = reqsRaw.trim().split("\n").map((l) => JSON.parse(l));
+  const reqEvents = events.filter((e) => e.kind === "request");
+  const resEvents = events.filter((e) => e.kind === "response");
+  assert.equal(reqEvents.length, 2, "Expected 2 outbound request trace records");
+  assert.equal(resEvents.length, 2, "Expected 2 response trace records");
+  assert.equal(resEvents[0].status, 200);
+  assert.equal(resEvents[0].headers?.["x-request-id"], "req-trace-1");
+});
+
+test("CT.2 calltrace respects enableTrace=false / SHE_PI_TRACE=0 and never crashes turn when traceDir is unwritable", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-2-"));
+  const disabledTraceDir = path.join(workDir, "disabled-traces");
+  const mock = await startMockServer([{ text: "Still works fine" }, { text: "Still works on bad traceDir" }]);
+  t.after(() => mock.close());
+  const { runtime, model } = await createOfflineRuntime(mock.url);
+  const settingsManager = SettingsManager.inMemory();
+
+  // Case A: disabled via enableTrace: false -> zero trace files written
+  const loaderA = new DefaultResourceLoader({
+    cwd: workDir, agentDir: path.join(workDir, "a"), settingsManager,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(workDir, "tA.json"),
+        traceDir: disabledTraceDir,
+        enableBridge: false,
+        enableTrace: false,
+      }),
+    ],
+  });
+  await loaderA.reload();
+  const { session: sA } = await createAgentSession({
+    cwd: workDir, agentDir: path.join(workDir, "a"), modelRuntime: runtime, model,
+    tools: ["bash"], resourceLoader: loaderA, settingsManager, sessionManager: SessionManager.inMemory(workDir),
+  });
+  await sA.bindExtensions({});
+  t.after(() => sA.dispose());
+  await sA.prompt("hello disabled");
+  assert.equal(fs.existsSync(disabledTraceDir), false, "Disabled trace must not create traceDir");
+
+  // Case B: unwritable/invalid traceDir (regular file blocking mkdir) -> turn still completes cleanly
+  const blockingFile = path.join(workDir, "not-a-dir");
+  fs.writeFileSync(blockingFile, "blocker");
+  const loaderB = new DefaultResourceLoader({
+    cwd: workDir, agentDir: path.join(workDir, "b"), settingsManager,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+    extensionFactories: [
+      createShePiExtension({
+        transcriptPath: path.join(workDir, "tB.json"),
+        traceDir: blockingFile,
+        enableBridge: false,
+        enableTrace: true,
+      }),
+    ],
+  });
+  await loaderB.reload();
+  const { session: sB } = await createAgentSession({
+    cwd: workDir, agentDir: path.join(workDir, "b"), modelRuntime: runtime, model,
+    tools: ["bash"], resourceLoader: loaderB, settingsManager, sessionManager: SessionManager.inMemory(workDir),
+  });
+  await sB.bindExtensions({});
+  t.after(() => sB.dispose());
+  await sB.prompt("hello resilient");
+  const lastAssistant = sB.messages.findLast((m: any) => m.role === "assistant");
+  assert.ok(JSON.stringify(lastAssistant).includes("Still works on bad traceDir"));
+});

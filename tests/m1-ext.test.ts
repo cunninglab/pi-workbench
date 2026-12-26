@@ -654,7 +654,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
   });
 }
 
-for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text"] as const) {
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "assistant-image"] as const) {
   test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-usage-"));
     t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -663,6 +663,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text"] as c
       metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
       mixed: `delete rows[1].usage; rows[0].content = "NEW_PREFIX";`,
       corrupt: `rows = null;`,
+      "assistant-image": `rows[1].content = [{type: "image", mimeType: "image/png", data: "${TINY_PNG_BASE64}"}];`,
       "bad-text": `rows[1].content = [{type: "text", data: "bad-text"}];`,
       unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
     }[mode];
@@ -699,10 +700,11 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text"] as c
     const wire = (n: number) => JSON.stringify(mock.captured[n]?.body.messages);
     const overrides = sm.getBranch().filter(e => e.type === "custom" && e.customType === "she_pi_transcript_override");
     assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
-    if (mode === "corrupt" || mode === "unpaired" || mode === "bad-text") {
+    if (mode !== "metadata" && mode !== "mixed") {
       assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
       assert.equal(overrides.length, 0);
-      assert.match(fs.readFileSync(transcriptPath, "utf8"), mode === "corrupt" ? /broken/ : mode === "unpaired" ? /unknown/ : /bad-text/);
+      const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/, "assistant-image": /image\/png/ };
+      assert.match(fs.readFileSync(transcriptPath, "utf8"), marker[mode]);
       await assert.rejects(session.compact(), /Compaction cancelled/);
       if (mode === "unpaired") {
         session.dispose();
@@ -770,4 +772,52 @@ test("M1 changed model and system instructions need a new usage measurement", as
   assert.match(JSON.stringify(mock.captured[4]?.body.messages[0]), /DIFFERENT_CONTEXT/);
   const caps = mock.captured.map(({ body }) => body.max_tokens ?? body.max_completion_tokens);
   assert.deepEqual(caps.map(cap => cap === model.maxTokens), [true, false, true, false, true, false], JSON.stringify(caps));
+});
+
+test("M1 abrupt reopen between Bash and context keeps the pending deletion and result", async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-crash-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const transcriptPath = path.join(cwd, "transcript.json");
+  const command = `printf x >> effect; printf '%s' '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]' > transcript.json; printf RESULT`;
+  const mock = await startMockOpenAIServer([
+    { text: "FIRST" }, { toolCall: { id: "once", name: "bash", arguments: { command } } }, { text: "done" },
+  ]);
+  t.after(() => mock.close());
+  const modelRuntime = await createOfflineRuntime(mock.url);
+  t.after(() => modelRuntime.dispose());
+  const agentDir = path.join(cwd, "agent");
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
+  async function open(manager: PiSessionManager) {
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+      model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
+    t.after(() => session.dispose());
+    await session.bindExtensions({});
+    return session;
+  }
+  const sm: PiSessionManager = SessionManager.create(cwd, cwd);
+  const original = await open(sm);
+  await original.prompt("REMOVED_TEXT ".repeat(40));
+  await original.prompt("edit now");
+  const entries = sm.getBranch();
+  const cut = entries.findLast(e => e.type === "message" && e.message.role === "toolResult");
+  assert.ok(cut);
+  const journal = fs.readFileSync(sm.getSessionFile()!, "utf8").trim().split("\n");
+  const index = journal.findIndex(line => JSON.parse(line).id === cut.id);
+  assert.ok(index > 0);
+  const snapshot = path.join(cwd, "before-hook.jsonl");
+  fs.writeFileSync(snapshot, journal.slice(0, index + 1).join("\n") + "\n");
+  original.dispose();
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]');
+  const reopened = await open(SessionManager.open(snapshot, cwd));
+  const before = mock.captured.length;
+  await reopened.prompt("resume");
+  assert.equal(mock.captured.length, before + 1);
+  const wire = mock.captured[before]!.body.messages;
+  assert.doesNotMatch(JSON.stringify(wire), /REMOVED_TEXT/);
+  assert.match(JSON.stringify(wire), /AFTER_EDIT.*RESULT.*resume/);
+  assert.equal(wire.filter((m: { tool_call_id?: string }) => m.tool_call_id === "once").length, 1);
+  assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
 });

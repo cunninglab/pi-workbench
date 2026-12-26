@@ -27,6 +27,7 @@ const publishedType = "she_pi_draft_published";
 interface Publication extends Anchor {
   written: string;
   consumed?: string;
+  prompt?: string;
 }
 
 function publicationEntry(e: SessionEntry) {
@@ -129,6 +130,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let override: Transcript | undefined;
     let cursor: Anchor = capture([]);
     let invalidOverride = false;
+    let legacyFile: string | undefined;
+    let measuredPrompt: string | undefined;
     let loadoutChanged = false;
     let telemetry = new TurnTelemetry();
     let messages: ViewMessage[] = [];
@@ -137,9 +140,16 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     function reload(ctx: ExtensionContext, reopening = false) {
       published = undefined;
       invalidOverride = false;
+      legacyFile = undefined;
       toolOutput.clear();
       const sm = ctx.sessionManager;
       const branch = sm.getBranch();
+      // Forced prompts are not journaled by Pi. Match the receipt to the
+      // request, not to a later attempt that might have failed.
+      const measured = branch.findLastIndex(e => e.type === "message" && e.message.role === "assistant" &&
+        e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && e.message.usage.totalTokens > 0);
+      const request = measured < 0 ? undefined : branch.slice(0, measured).findLast(publicationEntry);
+      measuredPrompt = request?.type === "custom" ? (request.data as Publication).prompt : undefined;
       const saved = savedDraft(branch);
       override = saved?.type === "custom" ? saved.data as Transcript : undefined;
       if (override) {
@@ -162,7 +172,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         override = { ...capture(prefix), messages: override.messages };
       }
       messages = stitch(raw, override);
-      cursor = invalidOverride && override ? override : capture(raw);
+      cursor = capture(raw);
       if (!reopening || !sm.getSessionFile()) return;
 
       // A draft file belongs to a session, not a single branch of its journal.
@@ -174,7 +184,15 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const reset = entry?.id !== branch[local]?.id ||
         branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary") > local;
       if (invalidOverride && reset) throw new Error("Invalid saved draft on another branch");
-      if (!reset && !point?.written) return;
+      if (!reset && !point?.written) {
+        if (invalidOverride) {
+          // No publication boundary exists. Require an explicit replacement
+          // of the whole view as of open, never append a guessed old suffix.
+          if (fs.lstatSync(transcriptPath, { throwIfNoEntry: false })) legacyFile = diskSnapshot().generation;
+          ctx.ui.notify("Invalid legacy draft. Write the complete replacement through session open, including any results to retain.", "error");
+        }
+        return;
+      }
       const receipt = history[edit + 1];
       const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
         receipt.customType === publishedType && receipt.data === point?.written;
@@ -202,16 +220,17 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     function readDraft() {
       if (!published && !invalidOverride) return;
       const disk = diskSnapshot();
+      if (invalidOverride && disk.generation === legacyFile) throw new Error("Unconfirmed legacy draft");
       const changed = invalidOverride || disk.digest !== published?.written;
       return { ...disk, changed };
     }
 
-    function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"]) {
+    function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"], prompt?: string) {
       ready = false;
       const view = edited ?? messages;
       const text = JSON.stringify(view, null, 2);
       const point: Publication = { syncedRawCount: next.syncedRawCount, fingerprint: next.fingerprint,
-        timestamp: next.timestamp, written: hash(text), consumed };
+        timestamp: next.timestamp, written: hash(text), consumed, prompt };
       const temp = `${transcriptPath}.${randomUUID()}`;
       try {
         fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
@@ -387,8 +406,11 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       });
     }
 
-    pi.on("before_agent_start", ({ systemPromptOptions }) => {
+    pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
       if (!active) return;
+      if (ctx.model?.api === "pi-virtual") {
+        ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
+      }
       pi.setActiveTools(["bash"]);
       systemPromptOptions.customPrompt = buildFreehandSystemPrompt(transcriptPath);
       systemPromptOptions.selectedTools = ["bash"];
@@ -406,8 +428,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
           if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
         }
-        publish(ctx, capture(raw), disk?.generation, edited);
-        const wire = sdkMessages(messages, loadoutChanged ? undefined : ctx.model, override);
+        const prompt = hash(ctx.getSystemPrompt());
+        publish(ctx, capture(raw), disk?.generation, edited, prompt);
+        const wire = sdkMessages(messages, loadoutChanged || prompt !== measuredPrompt ? undefined : ctx.model, override);
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
         ctx.abort();
@@ -466,7 +489,10 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (message.role === "assistant") {
         trace?.finish(message);
         if (message.errorMessage === undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
-          if (message.usage.totalTokens > 0) loadoutChanged = false;
+          if (message.usage.totalTokens > 0) {
+            measuredPrompt = published?.prompt;
+            loadoutChanged = false;
+          }
           telemetry.record(message.usage);
         }
       }

@@ -37,9 +37,14 @@ turn. Repair the JSON array at the displayed `transcript.json` path (including c
 then continue the same session. Do not replay the last Bash action. A deletion here does not erase
 history, traces, or requests already sent.
 
-Starting with the first request under this version, persistent Pi sessions log a draft cursor,
-file digests and confirmation of the rename in the existing journal. Reopening with an intact draft picks up a completed
-Bash edit even if Pi stopped before reading it. If the runtime file is gone on reopen, only the
+The draft gate applies to **the model request**, not to installed extensions. Use a physical
+model for sensitive edits. Pi gives virtual-model routers the raw history before the public
+context hook, even for an invalid edit, and when routing summaries. Trust a router only if it
+may see the journal. A router that forwards its input elsewhere is not supported.
+
+From the first request under this version, persistent sessions log a draft cursor, file and
+prompt digests and confirmation of the rename. Reopening with an intact draft picks up a
+completed Bash edit even if Pi stopped before reading it. If the runtime file is gone on reopen, only the
 last committed view and subsequent journal entries are recoverable. Use an empty array to clear
 the draft. Do not unlink the file or share its path between sessions.
 
@@ -47,6 +52,11 @@ If recovery is blocked, fix file permissions and use `/reload` or reopen the ses
 a conflict after interrupted publication, move the unresolved draft aside first. Reapply the
 relevant edits to the recovered view. A missing Bash result in a recovered suffix is marked
 unknown, not reconstructed. Check the actual effects before considering a retry.
+
+For an invalid legacy override without a cursor, open the session first. Replace the **whole**
+working view through the point of opening, including any results you want to retain. Only new
+entries after open are appended. The extension cannot tell which older rows are on disk.
+
 After a draft edit, use tree navigation without a summary. Pi's branch summarizer reads raw
 journal entries, so this extension declines that operation on branches with edited history.
 

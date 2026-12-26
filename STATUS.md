@@ -4,7 +4,7 @@
 
 ## 1. Active deployment · 2026-12-26
 
-- Local `main` runs `8481c46` on Pi 1.12.0 and Node 26.13.1. The global extension symlink and the loopback Hub use this checkout. No upstream Pi changes or remote push.
+- The global extension and loopback Hub use the reviewed code from [`8481c46`](https://github.com/cunninglab/she-pi/commit/8481c464f32a068cbcd8c97de6086601e3d63512) on `main`. The host runs unmodified Pi 1.12.0 and Node 26.13.1.
 - [Transcript edits](README.md#transcript-edits-pi-1120): only Pi owns usage and cost. Edits to assistant `usage` alone do not affect the budget. Changing content invalidates old measurements, including the reply that requested the edit. Reuse requires the same response, prompt and model.
 - Invalid edits stop locally. Do not send the old text or retry Bash on an unknown result. Use one writer per session. Draft deletion does not erase journals or traces. Installed extensions, including virtual routers, can read raw history before the draft check.
 - After editing, navigate trees **without a branch summary**. Native branch summaries read raw history. Ordinary edited-context compaction and overflow recovery still work at supported boundaries.

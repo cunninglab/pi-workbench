@@ -1278,3 +1278,28 @@ for (const reopen of [false, true]) {
     assert.deepEqual(caps.map(c => c === model.maxTokens), [true, true, true, false], JSON.stringify(caps));
   });
 }
+
+test("M1 invalid legacy target with a branch summary permits only an explicit post-open replacement", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "ok" }]);
+  const session = await open(sm);
+  await session.prompt("OLD_ROOT");
+  const raw = sm.buildSessionProjection().messages.filter(m => m.role !== "system");
+  const parent = sm.getLeafId()!;
+  const bad = { role: "assistant", timestamp: 2, content: [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }] };
+  const target = sm.appendCustomEntry("she_pi_transcript_override", { ...capture(raw), messages: [bad] });
+  sm.branch(parent);
+  await session.prompt("SIBLING_ONLY");
+  sm.branchWithSummary(target, "OLD_SUMMARY");
+  const file = sm.getSessionFile()!;
+  session.dispose();
+  const reopened = await open(SessionManager.open(file, cwd));
+  await reopened.prompt("NOT_READY");
+  assert.equal(mock.captured.length, 2);
+  assert.match(fs.readFileSync(transcriptPath, "utf8"), /SIBLING_ONLY/);
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"FULL_REPAIR","timestamp":1}]');
+  await reopened.prompt("RESUME");
+  assert.equal(mock.captured.length, 3);
+  const wire = JSON.stringify(mock.captured[2]!.body.messages);
+  assert.doesNotMatch(wire, /SIBLING_ONLY|OLD_ROOT|OLD_SUMMARY|image\/png/);
+  assert.match(wire, /FULL_REPAIR.*NOT_READY.*RESUME/);
+});

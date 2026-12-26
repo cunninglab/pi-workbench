@@ -1230,3 +1230,51 @@ test("M1 a trusted virtual router sees the native journal before the provider dr
   assert.match(seen.at(-1)!, /RAW_PREFIX.*INVALID/);
   assert.equal(mock.captured.length, 2);
 });
+
+for (const reopen of [false, true]) {
+  test(`M1 a round trip cannot combine receipts from two models (reopen: ${reopen})`, async t => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-return-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const mock = await startMockOpenAIServer([{ text: "done", promptTokens: 11000 }]);
+    t.after(() => mock.close());
+    const modelRuntime = await createOfflineRuntime(mock.url);
+    t.after(() => modelRuntime.dispose());
+    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: "off" });
+    const agentDir = path.join(cwd, "agent");
+    const model = { ...makeMockModel(mock.url), contextWindow: 16384 };
+    let forced = "PROMPT_X";
+    async function open(sessionManager: PiSessionManager) {
+      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+        extensionFactories: [createShePiExtension({ runtimeDir: cwd, enableBridge: false }), (pi: ExtensionAPI) => {
+          pi.on("before_agent_start", ({ systemPromptOptions }) => {
+            systemPromptOptions.sections.model = "fixed loadout";
+            return { systemPrompt: forced };
+          });
+        }] });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+        model, resourceLoader, sessionManager, tools: ["bash"] });
+      t.after(() => session.dispose());
+      await session.bindExtensions({});
+      return session;
+    }
+    const sm = SessionManager.create(cwd, cwd);
+    let session = await open(sm);
+    await session.prompt("A/X");
+    forced = "PROMPT_Y";
+    await session.setModel({ ...model, id: "mock-other" });
+    await session.prompt("B/Y");
+    if (reopen) {
+      session.dispose();
+      session = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+    }
+    await session.setModel(model);
+    await session.prompt("A/Y");
+    await session.prompt("A/Y again");
+    const requests = mock.captured.map(c => c.body);
+    assert.deepEqual(requests.map(r => r.model), [model.id, "mock-other", model.id, model.id]);
+    assert.deepEqual(requests.map(r => r.messages[0].content), ["PROMPT_X", forced, forced, forced]);
+    const caps = requests.map(r => r.max_tokens ?? r.max_completion_tokens);
+    assert.deepEqual(caps.map(c => c === model.maxTokens), [true, true, true, false], JSON.stringify(caps));
+  });
+}

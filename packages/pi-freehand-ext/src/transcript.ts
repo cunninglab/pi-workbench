@@ -51,10 +51,11 @@ export function recoveredTail(rows: AgentMessage[]): AgentMessage[] {
     pending.clear();
   }
   for (const row of rows) {
+    if (row.role === "assistant" && (row.stopReason === "error" || row.stopReason === "aborted")) continue;
     if (row.role === "toolResult") pending.delete(row.toolCallId);
     else if (pending.size) finishCalls();
     result.push(row);
-    if (row.role === "assistant" && row.stopReason !== "error" && row.stopReason !== "aborted") {
+    if (row.role === "assistant") {
       for (const block of row.content) {
         if (block.type === "toolCall") pending.set(block.id, { name: block.name, timestamp: row.timestamp });
       }

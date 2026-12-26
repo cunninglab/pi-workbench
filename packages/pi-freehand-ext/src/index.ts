@@ -299,7 +299,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         : kept && { id: kept.id, cut };
       if (!boundary) return { cancel: true };
       preparation.firstKeptEntryId = boundary.id;
-      preparation.messagesToSummarize = sdkMessages([...override.messages, ...suffix.slice(0, boundary.cut)], undefined, override);
+      preparation.messagesToSummarize = sdkMessages([...override.messages, ...recoveredTail(suffix.slice(0, boundary.cut))], undefined, override);
       preparation.tokensBefore = tokens;
       preparation.previousSummary = undefined;
       preparation.turnPrefixMessages = [];

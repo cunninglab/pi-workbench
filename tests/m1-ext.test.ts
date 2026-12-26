@@ -839,7 +839,7 @@ for (const mode of ["manual Bash", "repair checkpoint", "before rename", "second
       const save = rows.findLastIndex(line => JSON.parse(line).customType === "she_pi_transcript_override");
       assert.ok(save > 0);
       if (mode === "lost runtime file") fs.unlinkSync(transcriptPath);
-      else fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
+      else if (mode !== "rewrite old bytes") fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
       if (["before rename", "second reopen", "edit after recovery"].includes(mode)) fs.renameSync(input, transcriptPath);
       if (mode === "rewrite old bytes") fs.writeFileSync(transcriptPath, JSON.stringify(draft));
     }
@@ -889,11 +889,13 @@ for (const cut of ["pre-cursor", "post-cursor", "no edit"]) {
     session.dispose();
     assert.match(fs.readFileSync(transcriptPath, "utf8"), /ONLY_SUMMARY/);
     fs.renameSync(prior, transcriptPath);
-    if (cut === "pre-cursor") {
+    {
       const rows = fs.readFileSync(file, "utf8").trim().split("\n");
       const compact = rows.findLastIndex(row => JSON.parse(row).type === "compaction");
       assert.ok(compact > 0);
-      fs.writeFileSync(file, rows.slice(0, compact + 1).join("\n") + "\n");
+      const cursor = rows.findLastIndex(row => JSON.parse(row).customType === "she_pi_draft_cursor");
+      assert.ok(cursor > compact);
+      fs.writeFileSync(file, rows.slice(0, (cut === "pre-cursor" ? compact : cursor) + 1).join("\n") + "\n");
     }
     const reopened = await open(SessionManager.open(file, cwd));
     if (cut !== "no edit") {
@@ -940,12 +942,7 @@ test("M1 unreadable draft on reopen blocks transmission until reload", async t =
   assert.match(JSON.stringify(mock.captured[1]!.body.messages), /PRUNED.*RESUME/);
 });
 
-test("M1 failed summary publication preserves the file and blocks stale prompts", async t => {
-  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t,
-    [{ text: "FIRST" }, { text: "SECOND" }, { text: "ONLY_SUMMARY" }, { text: "DONE" }]);
-  const session = await open(sm);
-  await session.prompt("COMPACT_AWAY ".repeat(100));
-  await session.prompt("KEEP ".repeat(100));
+function failDraftWrite(t: TestContext, transcriptPath: string) {
   const write = fs.writeFileSync;
   let failed = false;
   const fault = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
@@ -955,27 +952,78 @@ test("M1 failed summary publication preserves the file and blocks stale prompts"
     }
     write(...args);
   });
-  await session.compact();
-  fault.mock.restore();
-  assert.ok(failed);
-  assert.ok(sm.getBranch().some(e => e.type === "compaction"));
-  const unsynced = '[{"role":"user","content":"MUST_NOT_OVERWRITE","timestamp":1}]';
-  fs.writeFileSync(transcriptPath, unsynced);
-  await session.prompt("BLOCKED");
-  assert.equal(mock.captured.length, 3);
-  assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+  return () => { fault.mock.restore(); assert.ok(failed); };
+}
+
+function failDraftRename(t: TestContext, transcriptPath: string) {
+  const rename = fs.renameSync;
+  let failed = false;
+  const fault = t.mock.method(fs, "renameSync", (src: fs.PathLike, dst: fs.PathLike) => {
+    if (dst === transcriptPath) {
+      failed = true;
+      throw new Error("Injected draft rename failure");
+    }
+    rename(src, dst);
+  });
+  return () => { fault.mock.restore(); assert.ok(failed); };
+}
+
+for (const stage of ["write", "rename"]) {
+  test(`M1 failed summary ${stage} preserves the file and blocks stale prompts`, async t => {
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t,
+      [{ text: "FIRST" }, { text: "SECOND" }, { text: "ONLY_SUMMARY" }, { text: "DONE" }]);
+    const session = await open(sm);
+    await session.prompt("COMPACT_AWAY ".repeat(100));
+    await session.prompt("KEEP ".repeat(100));
+    const fault = stage === "write" ? failDraftWrite(t, transcriptPath) : failDraftRename(t, transcriptPath);
+    await session.compact();
+    fault();
+    assert.ok(sm.getBranch().some(e => e.type === "compaction"));
+    const unsynced = '[{"role":"user","content":"MUST_NOT_OVERWRITE","timestamp":1}]';
+    fs.writeFileSync(transcriptPath, unsynced);
+    await session.prompt("BLOCKED");
+    assert.equal(mock.captured.length, 3);
+    assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+    const file = sm.getSessionFile()!;
+    session.dispose();
+    const conflict = await open(SessionManager.open(file, cwd));
+    await conflict.prompt("STILL_BLOCKED");
+    assert.equal(mock.captured.length, 3);
+    assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+    conflict.dispose();
+    fs.renameSync(transcriptPath, transcriptPath + ".saved");
+    const recovered = await open(SessionManager.open(file, cwd));
+    await recovered.prompt("RESUME");
+    assert.equal(mock.captured.length, 4);
+    const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.match(wire, /ONLY_SUMMARY.*RESUME/);
+    assert.doesNotMatch(wire, /COMPACT_AWAY/);
+  });
+}
+
+test("M1 edits after a failed repair rename cannot silently drop the committed tail", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "REPLY" }]);
+  const session = await open(sm);
+  await session.prompt("DROPPED");
+  fs.writeFileSync(transcriptPath, '{broken');
+  await session.prompt("BEFORE_REPAIR");
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"PERMITTED","timestamp":1}]');
+  const restore = failDraftRename(t, transcriptPath);
+  await session.prompt("REPAIRED_ONCE");
+  restore();
+  assert.equal(mock.captured.length, 1);
+  await session.executeBash("sed -i s/PERMITTED/DIFFERENT/ transcript.json");
   const file = sm.getSessionFile()!;
   session.dispose();
   const conflict = await open(SessionManager.open(file, cwd));
-  await conflict.prompt("STILL_BLOCKED");
-  assert.equal(mock.captured.length, 3);
-  assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+  await conflict.prompt("BLOCKED");
+  assert.equal(mock.captured.length, 1);
+  assert.match(fs.readFileSync(transcriptPath, "utf8"), /DIFFERENT/);
   conflict.dispose();
   fs.renameSync(transcriptPath, transcriptPath + ".saved");
   const recovered = await open(SessionManager.open(file, cwd));
   await recovered.prompt("RESUME");
-  assert.equal(mock.captured.length, 4);
-  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
-  assert.match(wire, /ONLY_SUMMARY.*RESUME/);
-  assert.doesNotMatch(wire, /COMPACT_AWAY/);
+  const wire = JSON.stringify(mock.captured[1]!.body.messages);
+  assert.match(wire, /PERMITTED.*BEFORE_REPAIR.*REPAIRED_ONCE.*RESUME/);
+  assert.doesNotMatch(wire, /DROPPED/);
 });

@@ -1079,3 +1079,65 @@ test("M1 a tree summary cannot send raw messages hidden by an edit", async t => 
   assert.ok(navigation.cancelled);
   assert.equal((await session.navigateTree(root)).cancelled, false);
 });
+
+test("M1 navigating to an invalid legacy draft cannot import the previous branch", async t => {
+  const { transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "answer" }]);
+  const session = await open(sm);
+  await session.prompt("ROOT");
+  const root = sm.getLeafId()!;
+  const raw = sm.buildSessionProjection().messages.filter(m => m.role !== "system");
+  const bad = { role: "assistant", timestamp: 2, content: [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }] };
+  const target = sm.appendCustomEntry("she_pi_transcript_override", { ...capture(raw), messages: [bad] });
+  sm.branch(root);
+  await session.prompt("PREVIOUS_BRANCH");
+  assert.match(fs.readFileSync(transcriptPath, "utf8"), /PREVIOUS_BRANCH/);
+  const before = mock.captured.length;
+  const result = await session.navigateTree(target);
+  if (!result.cancelled) await session.prompt("RESUME");
+  assert.equal(mock.captured.length, before);
+});
+
+test("M1 an unchanged file after losing a result can still be edited", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [
+    { toolCall: { id: "lost", name: "bash", arguments: { command: "printf x >> effect" } } }, { text: "done" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("KEEP");
+  const file = sm.getSessionFile()!;
+  const journal = fs.readFileSync(file, "utf8").trim().split("\n");
+  const stop = journal.findIndex(line => JSON.parse(line).message?.role === "toolResult");
+  assert.ok(stop > 0);
+  const first = JSON.parse(fs.readFileSync(transcriptPath, "utf8")).slice(0, 1);
+  session.dispose();
+  fs.writeFileSync(file, journal.slice(0, stop).join("\n") + "\n");
+  fs.writeFileSync(transcriptPath, JSON.stringify(first, null, 2));
+  const recovered = await open(SessionManager.open(file, cwd));
+  const before = mock.captured.length;
+  await recovered.prompt("REOPEN");
+  assert.equal(mock.captured.length, before + 1);
+  const rows = JSON.parse(fs.readFileSync(transcriptPath, "utf8"));
+  const old = rows.find((row: { role: string }) => row.role === "assistant");
+  old.usage = null;
+  fs.writeFileSync(transcriptPath, JSON.stringify(rows));
+  await recovered.prompt("CONTINUE");
+  assert.equal(mock.captured.length, before + 2);
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /outcome unknown.*REOPEN.*CONTINUE/i);
+  assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
+});
+
+test("M1 a draft cannot move a user message between a tool call and its result", async t => {
+  const { transcriptPath, mock, sm, open } = await draftSession(t, [
+    { toolCall: { id: "once", name: "bash", arguments: { command: "printf RESULT" } } }, { text: "done" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("FIRST");
+  const rows = JSON.parse(fs.readFileSync(transcriptPath, "utf8"));
+  const user = rows.shift();
+  rows.splice(1, 0, user);
+  fs.writeFileSync(transcriptPath, JSON.stringify(rows));
+  await session.prompt("NEXT");
+  assert.equal(mock.captured.length, 2);
+  assert.equal(session.messages.at(-1)?.stopReason, "aborted");
+  assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
+});

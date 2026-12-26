@@ -1141,3 +1141,26 @@ test("M1 a draft cannot move a user message between a tool call and its result",
   assert.equal(session.messages.at(-1)?.stopReason, "aborted");
   assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
 });
+
+for (const stopReason of ["error", "aborted"] as const) {
+  test(`M1 partial ${stopReason} tool response cannot block adoption on reopen`, async t => {
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "answer" }]);
+    const session = await open(sm);
+    await session.prompt("DELETED_PREFIX");
+    const first = sm.buildSessionProjection().messages.find(m => m.role === "assistant");
+    assert.ok(first?.role === "assistant");
+    sm.appendMessage({ ...first, timestamp: Date.now(), stopReason, errorMessage: "stream ended",
+      content: [{ type: "toolCall", id: "unfinished", name: "bash", arguments: { command: "printf PARTIAL" } }] });
+    await session.executeBash(`printf '%s' '[{"role":"user","content":"CLEAN","timestamp":1}]' > transcript.json; printf MANUAL`);
+    const file = sm.getSessionFile()!;
+    session.dispose();
+    const reopened = await open(SessionManager.open(file, cwd));
+    await reopened.prompt("RESUME");
+    assert.equal(mock.captured.length, 2);
+    const wire = JSON.stringify(mock.captured[1]!.body.messages);
+    assert.match(wire, /CLEAN.*MANUAL.*RESUME/);
+    assert.doesNotMatch(wire, /DELETED_PREFIX|PARTIAL|unfinished/);
+    assert.doesNotMatch(fs.readFileSync(transcriptPath, "utf8"), /DELETED_PREFIX|PARTIAL|unfinished/);
+    assert.match(fs.readFileSync(file, "utf8"), /unfinished/);
+  });
+}

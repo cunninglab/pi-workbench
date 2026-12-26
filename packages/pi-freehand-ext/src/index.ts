@@ -60,16 +60,17 @@ function sameTurnCut(projection: SessionProjection, branch: SessionEntry[], over
   const native = after.findIndex(e => e.sourceEntry.id === nativeId);
   const lastAssistant = after.findLastIndex(e => e.messages.some(m => m.role === "assistant"));
   for (const index of new Set([native, lastAssistant])) {
-    if (after[index]?.messages[0]?.role !== "assistant") continue;
+    const first = after[index];
+    if (!first || first.messages[0]?.role !== "assistant") continue;
     const kept = after.slice(index);
-    const entries = branch.slice(branch.findIndex(e => e.id === kept[0].sourceEntry.id));
-    if (entries.length !== kept.length || entries.some((e, i) => e.id !== kept[i].sourceEntry.id)) continue;
-    const omittedIds = new Set(entries.filter(e => e.type === "context_edit" && e.replacement === null).map(e => e.targetId));
+    const entries = branch.slice(branch.findIndex(e => e.id === first.sourceEntry.id));
+    if (entries.length !== kept.length || kept.some((e, i) => e.sourceEntry.id !== entries[i]?.id)) continue;
+    const omittedIds = new Set(entries.flatMap(e => e.type === "context_edit" && e.replacement === null ? [e.targetId] : []));
     if (kept.some(({ sourceEntry: entry, messages }) => entry.type === "message" && visible(entry.message) &&
       (messages.length ? messages[0] !== entry.message : !omittedIds.has(entry.id)))) continue;
     if (!completeAssistantSuffix(kept.flatMap(e => e.messages).filter(visible), willRetry)) continue;
     return {
-      id: kept[0].sourceEntry.id,
+      id: first.sourceEntry.id,
       cut: after.slice(0, index).flatMap(e => e.messages).filter(visible).length,
     };
   }

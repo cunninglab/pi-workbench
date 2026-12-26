@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
@@ -216,8 +217,7 @@ test("telemetry includes cache reads and writes in the last request and keeps ea
 
   const [earlier, current] = telemetry.render([first, next], 64000);
   assert.deepEqual(earlier, before);
-  assert.equal(current.role, "user");
-  assert.equal(typeof current.content, "string");
+  assert.ok(current?.role === "user" && typeof current.content === "string");
   assert.match(current.content, /last request input 150 tok \| current model window 64000 tok/);
   assert.match(current.content, /total in\/out\/cache 30\/5\/100/);
 });
@@ -586,7 +586,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
       compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 },
       retry: { enabled: false },
     });
-    async function start(sessionManager: InstanceType<typeof SessionManager>) {
+    async function start(sessionManager: PiSessionManager) {
       const agentDir = path.join(cwd, "agent");
       const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
         extensionFactories: [createShePiExtension({ transcriptPath, enableBridge: false })] });
@@ -598,7 +598,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
       return session;
     }
 
-    const sm = SessionManager.create(cwd, cwd);
+    const sm: PiSessionManager = SessionManager.create(cwd, cwd);
     const session = await start(sm);
     await session.prompt("DELETED_HISTORY ".repeat(150));
     await session.prompt("ACTIVE_USER");
@@ -650,7 +650,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
       assert.equal(results.length, 1);
       assert.equal(messages[assistant + 1], results[0]);
       assert.match(results[0].content, /EFFECT_RESULT/);
-      assert.equal(wire(index).match(/EFFECT_RESULT/g)?.length, 2); // call argument and the result
+      assert.equal(wire(index).match(/EFFECT_RESULT/g)?.length, 2, "one marker in the command and one in its result");
       assert.equal(fs.readFileSync(path.join(cwd, "receipt"), "utf8"), "x");
     }
     if (mode === "overflow") {

@@ -676,7 +676,7 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[]) {
     await session.bindExtensions({});
     return session;
   }
-  return { cwd, transcriptPath, mock, sm, open };
+  return { cwd, transcriptPath, mock, sm, open, modelRuntime };
 }
 
 for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "assistant-image", "bad-custom", "system"] as const) {
@@ -757,10 +757,12 @@ test("M1 changed model and system instructions need a new usage measurement", as
   const agentDir = path.join(cwd, "agent");
   const model = { ...makeMockModel(mock.url), contextWindow: 16384 };
   let changed = false;
+  let forced: string | undefined;
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
     extensionFactories: [createShePiExtension({ runtimeDir: cwd, enableBridge: false }), (pi: ExtensionAPI) => {
       pi.on("before_agent_start", ({ systemPromptOptions }) => {
         if (changed) systemPromptOptions.customPrompt += "\nDIFFERENT_CONTEXT";
+        if (forced !== undefined) return { systemPrompt: forced };
       });
     }] });
   await resourceLoader.reload();
@@ -776,10 +778,18 @@ test("M1 changed model and system instructions need a new usage measurement", as
   changed = true;
   await session.prompt("new instructions");
   await session.prompt("same instructions");
+  forced = "OVERRIDE_CONTEXT";
+  await session.prompt("forced");
+  await session.prompt("same override");
+  forced = undefined;
+  await session.prompt("restore");
+  await session.prompt("same after restore");
+  assert.equal(mock.captured[6]?.body.messages[0].content, "OVERRIDE_CONTEXT");
+  assert.match(JSON.stringify(mock.captured[8]?.body.messages[0]), /DIFFERENT_CONTEXT/);
   assert.equal(mock.captured[2]?.body.model, "mock-other");
   assert.match(JSON.stringify(mock.captured[4]?.body.messages[0]), /DIFFERENT_CONTEXT/);
   const caps = mock.captured.map(({ body }) => body.max_tokens ?? body.max_completion_tokens);
-  assert.deepEqual(caps.map(cap => cap === model.maxTokens), [true, false, true, false, true, false], JSON.stringify(caps));
+  assert.deepEqual(caps.map(cap => cap === model.maxTokens), Array(5).fill([true, false]).flat(), JSON.stringify(caps));
 });
 
 for (const recorded of [true, false]) {
@@ -1164,3 +1174,59 @@ for (const stopReason of ["error", "aborted"] as const) {
     assert.match(fs.readFileSync(file, "utf8"), /unfinished/);
   });
 }
+
+test("M1 repairing an invalid legacy view does not duplicate an already visible journal tail", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "answer" }]);
+  const original = await open(sm);
+  await original.prompt("OLD_PREFIX");
+  const raw = sm.buildSessionProjection().messages.filter(m => m.role !== "system");
+  const first = raw.find(m => m.role === "assistant");
+  assert.ok(first?.role === "assistant");
+  const clean = { role: "user", timestamp: 1, content: "CLEAN" };
+  const image = { role: "assistant", timestamp: 2, content: [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }] };
+  sm.appendCustomEntry("she_pi_transcript_override", { ...capture(raw), messages: [clean, image] });
+  const rows: Parameters<typeof sm.appendMessage>[0][] = [
+    { role: "user", timestamp: Date.now(), content: "LATE_USER" },
+    { ...first, timestamp: Date.now(), stopReason: "toolUse", content: [
+      { type: "toolCall", id: "late", name: "bash", arguments: { command: "printf test" } }] },
+    { role: "toolResult", timestamp: Date.now(), toolName: "bash", toolCallId: "late", isError: false,
+      content: [{ type: "text", text: "LATE_RESULT" }] },
+  ];
+  for (const row of rows) sm.appendMessage(row);
+  fs.writeFileSync(transcriptPath, JSON.stringify([clean, image, ...rows]));
+  const file = sm.getSessionFile()!;
+  original.dispose();
+  const reopened = await open(SessionManager.open(file, cwd));
+  fs.writeFileSync(transcriptPath, JSON.stringify([clean, ...rows]));
+  await reopened.prompt("CONTINUE");
+  assert.equal(mock.captured.length, 2);
+  const wire = JSON.stringify(mock.captured[1]!.body.messages);
+  assert.doesNotMatch(wire, /OLD_PREFIX|image\/png/);
+  assert.equal(wire.match(/LATE_USER/g)?.length, 1);
+  assert.equal(wire.match(/LATE_RESULT/g)?.length, 1);
+});
+
+test("M1 a trusted virtual router sees the native journal before the provider draft gate", async t => {
+  const { transcriptPath, mock, sm, open, modelRuntime } = await draftSession(t, [{ text: "ok" }]);
+  const seen: string[] = [];
+  const physical = modelRuntime.getModel("mock-offline", "mock-local")!;
+  modelRuntime.registerVirtualModel({ provider: "mock-offline", id: "router", name: "Local router",
+    contextWindow: 128000, maxTokens: 4096,
+    route({ messages }: { messages: readonly unknown[] }) {
+      seen.push(JSON.stringify(messages));
+      return { model: physical, thinkingLevel: "off" };
+    } });
+  const session = await open(sm);
+  await session.prompt("RAW_PREFIX");
+  await session.setModel(modelRuntime.getModel("mock-offline", "router")!);
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"REPLACEMENT","timestamp":1}]');
+  await session.prompt("NEXT");
+  assert.match(seen[0]!, /RAW_PREFIX/);
+  const wire = JSON.stringify(mock.captured[1]?.body.messages);
+  assert.doesNotMatch(wire, /RAW_PREFIX/);
+  assert.match(wire, /REPLACEMENT.*NEXT/);
+  fs.writeFileSync(transcriptPath, "{invalid");
+  await session.prompt("INVALID");
+  assert.match(seen.at(-1)!, /RAW_PREFIX.*INVALID/);
+  assert.equal(mock.captured.length, 2);
+});

@@ -131,8 +131,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let cursor: Anchor = capture([]);
     let invalidOverride = false;
     let legacyFile: string | undefined;
-    let measuredPrompt: string | undefined;
-    let loadoutChanged = false;
+    let measurement: { prompt: string; response: string } | undefined;
     let telemetry = new TurnTelemetry();
     let messages: ViewMessage[] = [];
     const toolOutput = new Map<string, string>();
@@ -146,10 +145,14 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const branch = sm.getBranch();
       // Forced prompts are not journaled by Pi. Match the receipt to the
       // request, not to a later attempt that might have failed.
-      const measured = branch.findLastIndex(e => e.type === "message" && e.message.role === "assistant" &&
-        e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && e.message.usage.totalTokens > 0);
+      const measured = branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary" ||
+        (e.type === "message" && (e.message.role === "system" || (e.message.role === "assistant" &&
+          e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && e.message.usage.totalTokens > 0))));
+      const response = branch[measured];
       const request = measured < 0 ? undefined : branch.slice(0, measured).findLast(publicationEntry);
-      measuredPrompt = request?.type === "custom" ? (request.data as Publication).prompt : undefined;
+      const prompt = request?.type === "custom" ? (request.data as Publication).prompt : undefined;
+      measurement = prompt && response?.type === "message" && response.message.role === "assistant"
+        ? { prompt, response: identity(response.message) } : undefined;
       const saved = savedDraft(branch);
       override = saved?.type === "custom" ? saved.data as Transcript : undefined;
       if (override) {
@@ -161,8 +164,6 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }
       }
       const projection = sm.buildSessionProjection();
-      loadoutChanged = projection.messages.findLast(m => m.role === "system" ||
-        (m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted" && m.usage?.totalTokens > 0))?.role === "system";
       const raw = projection.messages.filter(visible);
       if (saved?.type === "custom" && override && !override.fingerprint) {
         // M1 stored the edit at the request boundary. Recover its anchor from
@@ -430,7 +431,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }
         const prompt = hash(ctx.getSystemPrompt());
         publish(ctx, capture(raw), disk?.generation, edited, prompt);
-        const wire = sdkMessages(messages, loadoutChanged || prompt !== measuredPrompt ? undefined : ctx.model, override);
+        const match = ctx.model && measurement?.prompt === prompt
+          ? { model: ctx.model, response: measurement.response } : undefined;
+        const wire = sdkMessages(messages, match, override);
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
         ctx.abort();
@@ -483,15 +486,14 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     pi.on("message_end", ({ message }) => {
       if (!active) return;
       if (message.role === "system") {
-        loadoutChanged = true;
+        measurement = undefined;
         return;
       }
       if (message.role === "assistant") {
         trace?.finish(message);
         if (message.errorMessage === undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
           if (message.usage.totalTokens > 0) {
-            measuredPrompt = published?.prompt;
-            loadoutChanged = false;
+            measurement = published?.prompt ? { prompt: published.prompt, response: identity(message) } : undefined;
           }
           telemetry.record(message.usage);
         }

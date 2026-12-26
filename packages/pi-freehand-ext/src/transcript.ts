@@ -79,14 +79,18 @@ export function sameDraftJSON(edited: DraftMessage[], current: ViewMessage[]) {
   return isDeepStrictEqual(JSON.parse(JSON.stringify(edited)), JSON.parse(JSON.stringify(current.map(draftMessage))));
 }
 
-export function sdkMessages(messages: ViewMessage[], model: Model<Api> | undefined, edited?: Transcript): AgentMessage[] {
+export function sdkMessages(messages: ViewMessage[], match?: { model: Model<Api>; response: string }, edited?: Transcript): AgentMessage[] {
+  // Only the measured response has a known prompt. An older receipt from the
+  // requested model may describe a different prompt, even on the same branch.
+  const latest = match && messages.findLast(m => m.role === "assistant" && m.usage && m.usage.totalTokens > 0);
   return messages.map((message, i): AgentMessage => {
     // Pi compares timestamps across the prefix. Draft times cannot veto later measurements.
     const m = edited && i < edited.messages.length &&
       (!Number.isFinite(message.timestamp) || message.timestamp > (edited.timestamp ?? 0))
       ? { ...message, timestamp: 0 } : message;
     if (m.role !== "assistant") return m;
-    if (m.usage && model && m.provider === model.provider && m.model === model.id && m.api === model.api) return m;
+    if (match && m === latest && m.usage && m.provider === match.model.provider && m.model === match.model.id &&
+        m.api === match.model.api && identity(m) === match.response) return m;
     // Pi 1.12 skips all-zero usage when selecting a measured prefix.
     return { ...m, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };

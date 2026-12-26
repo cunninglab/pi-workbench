@@ -22,6 +22,7 @@ export interface ShePiExtensionOptions {
 
 const overrideType = "she_pi_transcript_override";
 const cursorType = "she_pi_draft_cursor";
+const publishedType = "she_pi_draft_published";
 
 interface Publication extends Anchor {
   written: string;
@@ -156,27 +157,23 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       cursor = invalidOverride && override ? override : capture(raw);
       if (!reopening || invalidOverride) return;
 
-      const boundary = branch.findLast(e => e.type === "compaction" ||
-        (e.type === "custom" && (e.customType === cursorType || e.customType === overrideType)));
-      if (!boundary) return;
+      const edit = branch.findLastIndex(e => e.type === "custom" &&
+        (e.customType === cursorType || e.customType === overrideType));
+      const entry = branch[edit];
+      const point = entry?.type === "custom" ? entry.data as Publication : undefined;
+      const compacted = branch.findLastIndex(e => e.type === "compaction") > edit;
+      if (!compacted && !point?.written) return;
+      const receipt = branch[edit + 1];
+      const complete = receipt?.type === "custom" && receipt.customType === publishedType && receipt.data === point?.written;
       const disk = fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? diskSnapshot() : undefined;
-      if (boundary.type === "compaction") {
-        const prior = branch.findLast(e => e.type === "custom" && (e.customType === cursorType || e.customType === overrideType));
-        const point = prior?.type === "custom" ? prior.data as Publication : undefined;
-        if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
-          throw new Error("Draft changed across compaction. Move transcript.json aside and reload before editing the summary.");
-        }
-        publish(ctx, cursor, disk?.generation);
+      if (!compacted && complete && point && disk) {
+        cursor = published = point;
         return;
       }
-      if (boundary.type !== "custom") return;
-      const point = boundary.data as Publication;
-      if (!point.written) return;
-      if (!disk || (disk.digest !== point.written && disk.generation === point.consumed)) {
-        publish(ctx, cursor, disk?.generation);
-      } else {
-        cursor = published = point;
+      if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
+        throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }
+      publish(ctx, cursor, disk?.generation);
     }
 
     function diskSnapshot() {
@@ -191,7 +188,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     function readDraft() {
       if (!published && !invalidOverride) return;
       const disk = diskSnapshot();
-      const changed = invalidOverride || (disk.digest !== published?.written && disk.generation !== published?.consumed);
+      const changed = invalidOverride || disk.digest !== published?.written;
       return { ...disk, changed };
     }
 
@@ -215,6 +212,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }
         cursor = published = point;
         fs.renameSync(temp, transcriptPath);
+        if (ctx.sessionManager.getSessionFile()) pi.appendEntry(publishedType, point.written);
         ready = true;
       } finally {
         fs.rmSync(temp, { force: true });

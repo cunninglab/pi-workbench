@@ -44,8 +44,8 @@ may see the journal. A router that forwards its input elsewhere is not supported
 
 From the first request under this version, persistent sessions log a draft cursor, file and
 prompt digests and confirmation of the rename. Reopening with an intact draft picks up a
-completed Bash edit even if Pi stopped before reading it. If the runtime file is gone on reopen, only the
-last committed view and subsequent journal entries are recoverable. Use an empty array to clear
+completed Bash edit even if Pi stopped before reading it. If the runtime file is gone on
+reopen, only the last committed view and subsequent journal entries are recoverable. Use an empty array to clear
 the draft. Do not unlink the file or share its path between sessions.
 
 If recovery is blocked, fix file permissions and use `/reload` or reopen the session. If Pi reports
@@ -53,7 +53,7 @@ a conflict after interrupted publication, move the unresolved draft aside first.
 relevant edits to the recovered view. A missing Bash result in a recovered suffix is marked
 unknown, not reconstructed. Check the actual effects before considering a retry.
 
-For an invalid legacy override without a cursor, open the session first. Replace the **whole**
+For an invalid saved draft, open the session first. Replace the **whole**
 working view through the point of opening, including any results you want to retain. Only new
 entries after open are appended. The extension cannot tell which older rows are on disk.
 

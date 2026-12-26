@@ -174,7 +174,15 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
       messages = stitch(raw, override);
       cursor = capture(raw);
-      if (!reopening || !sm.getSessionFile()) return;
+      if (!reopening) return;
+      if (invalidOverride) {
+        // Neither a branch change nor a publication proves which rows a
+        // broken draft contains. Only accept an explicit full replacement.
+        if (fs.lstatSync(transcriptPath, { throwIfNoEntry: false })) legacyFile = diskSnapshot().generation;
+        ctx.ui.notify("Invalid saved draft. Replace the entire view through session open, including any results to keep.", "error");
+        return;
+      }
+      if (!sm.getSessionFile()) return;
 
       // A draft file belongs to a session, not a single branch of its journal.
       const history = sm.getEntries();
@@ -184,16 +192,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const local = branch.findLastIndex(publicationEntry);
       const reset = entry?.id !== branch[local]?.id ||
         branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary") > local;
-      if (invalidOverride && reset) throw new Error("Invalid saved draft on another branch");
-      if (!reset && !point?.written) {
-        if (invalidOverride) {
-          // No publication boundary exists. Require an explicit replacement
-          // of the whole view as of open, never append a guessed old suffix.
-          if (fs.lstatSync(transcriptPath, { throwIfNoEntry: false })) legacyFile = diskSnapshot().generation;
-          ctx.ui.notify("Invalid legacy draft. Write the complete replacement through session open, including any results to retain.", "error");
-        }
-        return;
-      }
+      if (!reset && !point?.written) return;
       const receipt = history[edit + 1];
       const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
         receipt.customType === publishedType && receipt.data === point?.written;
@@ -202,7 +201,6 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         cursor = published = point;
         return;
       }
-      if (invalidOverride) throw new Error("Invalid saved draft and missing publication");
       if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
         throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }

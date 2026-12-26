@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
@@ -678,16 +678,21 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
     t.after(() => mock.close());
     const modelRuntime = await createOfflineRuntime(mock.url);
     t.after(() => modelRuntime.dispose());
-    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off" });
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off",
+      compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
     const agentDir = path.join(cwd, "agent");
     const sm: PiSessionManager = SessionManager.create(cwd, cwd);
-    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
-    await resourceLoader.reload();
-    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
-      model: makeMockModel(mock.url), resourceLoader, sessionManager: sm, tools: ["bash"] });
-    t.after(() => session.dispose());
-    await session.bindExtensions({});
+    async function open(manager: PiSessionManager) {
+      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+        extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+        model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
+      t.after(() => session.dispose());
+      await session.bindExtensions({});
+      return session;
+    }
+    let session = await open(sm);
     await session.prompt("OLD_PREFIX");
     await session.prompt("edit");
     const wire = (n: number) => JSON.stringify(mock.captured[n]?.body.messages);
@@ -698,6 +703,12 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
       assert.equal(overrides.length, 0);
       assert.match(fs.readFileSync(transcriptPath, "utf8"), mode === "corrupt" ? /broken/ : /unknown/);
       await assert.rejects(session.compact(), /Compaction cancelled/);
+      if (mode === "unpaired") {
+        session.dispose();
+        session = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+        await session.prompt("still blocked");
+        assert.equal(mock.captured.length, 2);
+      }
       fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "REPAIRED", timestamp: 1 }]));
       await session.prompt("continue");
       assert.equal(mock.captured.length, 3);
@@ -709,11 +720,12 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
       assert.equal(mock.captured.length, 3);
       assert.equal(overrides.length, mode === "mixed" ? 1 : 0);
       assert.doesNotMatch(JSON.stringify(overrides), /"usage":/);
+      if (mode === "metadata") assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[1].usage.totalTokens, 110);
       assert.match(wire(2), /RESULT.*last request input 100 tok.*total in\/out\/cache 200\/30\/0/);
       await session.prompt("continue");
       for (const index of [2, 3]) {
         assert.match(wire(index), mode === "mixed" ? /NEW_PREFIX/ : /OLD_PREFIX/);
-        assert.doesNotMatch(wire(index), /999999|rejected/);
+        assert.doesNotMatch(wire(index), /rejected/);
         if (mode === "mixed") assert.doesNotMatch(wire(index), /OLD_PREFIX/);
       }
       assert.deepEqual(sm.getBranch().flatMap(e => e.type === "message" && e.message.role === "assistant"
@@ -722,3 +734,39 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
     assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
   });
 }
+
+test("M1 changed model and system instructions need a new usage measurement", async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-scope-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const mock = await startMockOpenAIServer([{ text: "done", promptTokens: 11000 }]);
+  t.after(() => mock.close());
+  const modelRuntime = await createOfflineRuntime(mock.url);
+  t.after(() => modelRuntime.dispose());
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: "off" });
+  const agentDir = path.join(cwd, "agent");
+  const model = { ...makeMockModel(mock.url), contextWindow: 16384 };
+  let changed = false;
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+    extensionFactories: [createShePiExtension({ runtimeDir: cwd, enableBridge: false }), (pi: ExtensionAPI) => {
+      pi.on("before_agent_start", ({ systemPromptOptions }) => {
+        if (changed) systemPromptOptions.customPrompt += "\nDIFFERENT_CONTEXT";
+      });
+    }] });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+    model, resourceLoader, sessionManager: SessionManager.inMemory(cwd), tools: ["bash"] });
+  t.after(() => session.dispose());
+  await session.bindExtensions({});
+  await session.prompt("initial");
+  await session.prompt("same");
+  await session.setModel({ ...model, id: "mock-other" });
+  await session.prompt("switch");
+  await session.prompt("same again");
+  changed = true;
+  await session.prompt("new instructions");
+  await session.prompt("same instructions");
+  assert.equal(mock.captured[2]?.body.model, "mock-other");
+  assert.match(JSON.stringify(mock.captured[4]?.body.messages[0]), /DIFFERENT_CONTEXT/);
+  const caps = mock.captured.map(({ body }) => body.max_tokens ?? body.max_completion_tokens);
+  assert.deepEqual(caps.map(cap => cap === model.maxTokens), [true, false, true, false, true, false], JSON.stringify(caps));
+});

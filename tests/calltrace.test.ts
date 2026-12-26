@@ -277,3 +277,25 @@ test("CT.3 calltrace and before_provider_request handle Responses API input addi
   const filteredReq = JSON.parse(fs.readFileSync(path.join(traceDir, "responses-filter", "requests.jsonl"), "utf8").trim());
   assert.deepEqual(filteredReq.tools, ["bash"]);
 });
+
+test("CT.4 only attribute a failed request to HTTP when a failure status was observed", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-http-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "attribution");
+  assert.ok(trace);
+  for (const status of [undefined, 200, 400]) {
+    trace.request({ input: [] });
+    if (status) trace.response(status, {});
+    trace.finish({ role: "assistant", content: [], api: "openai-responses", provider: "mock", model: "mock",
+      timestamp: 1, stopReason: "error", errorMessage: "never-log-this",
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });
+  }
+  const text = fs.readFileSync(path.join(traceDir, "attribution", "requests.jsonl"), "utf8");
+  assert.doesNotMatch(text, /never-log-this/);
+  const errors = text.trim().split("\n").flatMap(line => {
+    const event = JSON.parse(line);
+    return event.kind === "response" ? [event.error] : [];
+  });
+  assert.deepEqual(errors, ["request failed", "request failed", "HTTP error"]);
+});

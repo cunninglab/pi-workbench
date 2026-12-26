@@ -814,7 +814,7 @@ test("M1 abrupt reopen between Bash and context keeps the pending deletion and r
   assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
 });
 
-for (const mode of ["manual Bash", "repair checkpoint", "before rename", "legacy image", "lost runtime file"] as const) {
+for (const mode of ["manual Bash", "repair checkpoint", "before rename", "second reopen", "rewrite old bytes", "legacy image", "lost runtime file"] as const) {
   test(`M1 reopen (${mode}) uses the actual disk boundary`, async t => {
     const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "REPLY" }]);
     const original = await open(sm);
@@ -832,15 +832,23 @@ for (const mode of ["manual Bash", "repair checkpoint", "before rename", "legacy
       fs.writeFileSync(transcriptPath, "{broken");
       await original.prompt("BEFORE_REPAIR");
       fs.writeFileSync(transcriptPath, JSON.stringify(draft));
+      const input = path.join(cwd, "input-before-rename");
+      fs.linkSync(transcriptPath, input);
       await original.prompt("REPAIRED_ONCE");
       const rows = fs.readFileSync(file, "utf8").trim().split("\n");
       const save = rows.findLastIndex(line => JSON.parse(line).customType === "she_pi_transcript_override");
       assert.ok(save > 0);
       if (mode === "lost runtime file") fs.unlinkSync(transcriptPath);
       else fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
-      if (mode === "before rename") fs.writeFileSync(transcriptPath, JSON.stringify(draft));
+      if (mode === "before rename" || mode === "second reopen") fs.renameSync(input, transcriptPath);
+      if (mode === "rewrite old bytes") fs.writeFileSync(transcriptPath, JSON.stringify(draft));
     }
     original.dispose();
+    if (mode === "second reopen") {
+      const intermediate = await open(SessionManager.open(file, cwd));
+      await intermediate.executeBash("printf STILL_HERE");
+      intermediate.dispose();
+    }
     const reopened = await open(SessionManager.open(file, cwd));
     const before = mock.captured.length;
     if (mode === "legacy image") {
@@ -856,9 +864,31 @@ for (const mode of ["manual Bash", "repair checkpoint", "before rename", "legacy
     assert.doesNotMatch(wire, /NO_RESTORE/);
     assert.match(wire, /PERMITTED.*RESUME/);
     if (mode === "manual Bash") assert.match(wire, /REPLY.*BASH_DONE/);
-    if (mode === "repair checkpoint" || mode === "before rename" || mode === "lost runtime file") {
+    if (mode === "second reopen") assert.match(wire, /STILL_HERE/);
+    if (mode === "rewrite old bytes") assert.doesNotMatch(wire, /REPAIRED_ONCE|BEFORE_REPAIR/);
+    if (["repair checkpoint", "before rename", "lost runtime file", "second reopen"].includes(mode)) {
       assert.equal(wire.match(/BEFORE_REPAIR/g)?.length, 1);
       assert.equal(wire.match(/REPAIRED_ONCE/g)?.length, 1);
     }
   });
 }
+
+test("M1 interrupted summary publication never adopts the compacted-away file", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t,
+    [{ text: "FIRST" }, { text: "SECOND" }, { text: "ONLY_SUMMARY" }, { text: "DONE" }]);
+  const session = await open(sm);
+  await session.prompt("COMPACT_AWAY ".repeat(100));
+  await session.prompt("KEEP ".repeat(100));
+  const prior = path.join(cwd, "prior");
+  fs.linkSync(transcriptPath, prior);
+  await session.compact();
+  const file = sm.getSessionFile()!;
+  session.dispose();
+  assert.match(fs.readFileSync(transcriptPath, "utf8"), /ONLY_SUMMARY/);
+  fs.renameSync(prior, transcriptPath);
+  const reopened = await open(SessionManager.open(file, cwd));
+  await reopened.prompt("NEXT");
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /ONLY_SUMMARY.*NEXT/);
+  assert.doesNotMatch(wire, /COMPACT_AWAY/);
+});

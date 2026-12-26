@@ -2,14 +2,14 @@
 
 > Overwrite in place at milestone boundaries (≤ 50 lines). Git history holds commit logs.
 
-## 1. Active deployment
+## 1. Active deployment · 2026-12-26
 
-- Local main includes `research/pi-core` at `d26c46d` on 2026-12-26. The global Pi extension links to this checkout. The Hub uses the same sources on loopback.
-- Pi 1.12.0 and Node 26.13.1. All 28 tests passed before and after the fast-forward. The same code passed strict TypeScript 5.9.3 checks.
-- The telemetry line reports the last successful request's input and the current model window separately. The first observation after startup or reload has no previous usage.
-- Compaction can retain a complete assistant suffix after a transcript edit without waiting for a new user message. Unsafe boundaries cancel. The journal retains user messages. The retry can see only a summary of edited instructions.
-- Reload verified in the existing TUI and restarted Hub. A fresh global Pi process using a loopback provider reported 3,471 prior input tokens including 1,459 cache reads and exposed only Bash.
-- Default skills, provider cache keys and transcript path placement stay unchanged. The separate prefix experiment remains unmerged.
+- Local `main` runs `8481c46` on Pi 1.12.0 and Node 26.13.1. The global extension symlink and the loopback Hub use this checkout. No upstream Pi changes or remote push.
+- [Transcript edits](README.md#transcript-edits-pi-1120): only Pi owns usage and cost. Edits to assistant `usage` alone do not affect the budget. Changing content invalidates old measurements, including the reply that requested the edit. Reuse requires the same response, prompt and model.
+- Invalid edits stop locally. Do not send the old text or retry Bash on an unknown result. Use one writer per session. Draft deletion does not erase journals or traces. Installed extensions, including virtual routers, can read raw history before the draft check.
+- After editing, navigate trees **without a branch summary**. Native branch summaries read raw history. Ordinary edited-context compaction and overflow recovery still work at supported boundaries.
+- New Pi sessions pick up the fix. For a TUI opened before deployment, finish the turn and use `/reload` while idle. The attached streaming TUI was not restarted. Recovery of an unconsumed edit starts at the first checkpoint under this version.
+- The earlier core experiment (`d26c46d`) remains in history. Its verification checkout is pinned to that commit. The unmerged path experiment `research/pi-constraints` stays separate.
 
 ## 2. Shipped Capabilities
 - **Pi extension (`packages/pi-freehand-ext`)**: Strict `bash`-only tool surface, editable transcript JSON with schema validation & cache preservation, image attachments, Unix-socket live bridge, opt-out `calltrace` black-box recorder (`SHE_PI_TRACE=0` to disable).
@@ -23,5 +23,10 @@
 ## 4. Operational Guardrails
 - **LIVE SERVICE**: `she-pi-hub.service` runs from the main checkout of this repository. Never edit runtime files casually or restart the service without verifying `npm test` and user consent.
 
-## 5. Maintenance candidate
-- `fix/context-usage`: isolate work-draft receipts from Pi estimates. Original failure reproduced at `e41081a`. Independent review and global activation still pending. No changes to the Hub protocol or tool surface.
+## 5. Release evidence
+
+- Reproduced the crash at `e41081a`. A separate read-only Pi session (GPT-6.2 Sol) reviewed the full diff to `8481c464f32a068cbcd8c97de6086601e3d63512` and approved single-writer, physical-model deployment. The reviewed tree `d21cc55f6522723be3f2710ed31a9ee8a5963b77` matched local `main` at activation.
+- Before the approval: 12 change requests and one timeout, not counted as a pass. The reviewer inspected source and logs. The implementer ran tests separately. Private local evidence: `../harness-research/.audit/usage-ship/{verdict-N,gate-N,gate-main,decisions.tsv}`.
+- Candidate and main each passed 68 tests (including real Pi, Hub and Chromium), strict TypeScript 5.9.3 and 14 local Responses sessions. An offline incident reconstruction reached payload construction with all three results once and no transport.
+- With automatic global discovery, the third request to a loopback provider contained the edited text and one result per call. Bash was the sole tool. A separate, isolated SDK session upgraded from the old sources using `reload()` without changing the draft or journal during reload. No live model was used for the fault injection.
+- After a single Hub restart, verified source reads, `127.0.0.1:7420` only, authenticated HTTP 200, the same 10 sessions and the same attached TUI socket. The global model catalog contained no virtual routers.

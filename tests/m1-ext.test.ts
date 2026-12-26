@@ -813,11 +813,14 @@ test("M1 abrupt reopen between Bash and context keeps the pending deletion and r
   fs.writeFileSync(transcriptPath, '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]');
   const reopened = await open(SessionManager.open(snapshot, cwd));
   const before = mock.captured.length;
+  await assert.rejects(reopened.compact(), /Compaction cancelled/);
+  assert.equal(mock.captured.length, before);
   await reopened.prompt("resume");
   assert.equal(mock.captured.length, before + 1);
   const wire = mock.captured[before]!.body.messages;
   assert.doesNotMatch(JSON.stringify(wire), /REMOVED_TEXT/);
-  assert.match(JSON.stringify(wire), /AFTER_EDIT.*RESULT.*resume/);
+  assert.equal(wire.find((m: { role: string }) => m.role === "user").content, "AFTER_EDIT");
+  assert.match(JSON.stringify(wire), /RESULT.*resume/);
   assert.equal(wire.filter((m: { tool_call_id?: string }) => m.tool_call_id === "once").length, 1);
   assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
 });

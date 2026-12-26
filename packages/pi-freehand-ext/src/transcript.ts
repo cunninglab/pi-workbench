@@ -177,6 +177,16 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
       if (!record(block) || typeof block.type !== "string") {
         throw new Error(`Invalid content block at message ${index}`);
       }
+      if (item.role === "assistant" && block.type !== "text" && block.type !== "thinking" && block.type !== "toolCall") {
+        throw new Error(`Invalid assistant block at message ${index}`);
+      }
+      if ((item.role === "user" || item.role === "toolResult") &&
+          block.type !== "text" && block.type !== "image" && block.type !== "image_file") {
+        throw new Error(`Invalid content block at message ${index}`);
+      }
+      if (block.type === "image" && (typeof block.mimeType !== "string" || typeof block.data !== "string")) {
+        throw new Error(`Invalid image at message ${index}`);
+      }
       if ((block.type === "text" && typeof block.text !== "string") ||
           (block.type === "thinking" && typeof block.thinking !== "string")) {
         throw new Error(`Invalid text at message ${index}`);

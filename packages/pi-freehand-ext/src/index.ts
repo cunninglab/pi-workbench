@@ -117,7 +117,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let messages: ViewMessage[] = [];
     const toolOutput = new Map<string, string>();
 
-    function reload(ctx: ExtensionContext) {
+    function reload(ctx: ExtensionContext, reopening = false) {
       lastWrittenHash = undefined;
       toolOutput.clear();
       const sm = ctx.sessionManager;
@@ -142,6 +142,17 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const pending = barrier?.type === "custom" ? barrier.data as Anchor | null : null;
       blocked = !!pending;
       cursor = pending ?? capture(raw);
+      if (!reopening || blocked) return;
+
+      const index = projection.entries.findLastIndex(({ sourceEntry: e }) => e.type === "compaction" ||
+        (e.type === "custom" && e.customType === overrideType) ||
+        (e.type === "message" && e.message.role === "assistant"));
+      const last = projection.entries[index]?.sourceEntry;
+      if (last?.type !== "message" || last.message.role !== "assistant" ||
+          !last.message.content.some(b => b.type === "toolCall")) return;
+      // After a crash the disk may still describe the request before Bash, not its result.
+      lastWrittenHash = hash(JSON.stringify(messages, null, 2));
+      if (pendingDraft()) cursor = capture(projection.entries.slice(0, index).flatMap(e => e.messages).filter(visible));
     }
 
     function changedDraft() {
@@ -250,7 +261,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const runtime = options.runtimeDir ?? path.dirname(resolveLiveSocketDir());
       transcriptPath = options.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
-      reload(ctx);
+      reload(ctx, true);
 
       bridge = undefined;
       const isolated = process.argv.includes("-p") || process.argv.includes("--print") || !sm.getSessionFile();

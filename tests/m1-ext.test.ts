@@ -23,6 +23,7 @@ interface ScriptedTurn {
   toolCall?: { id: string; name: string; arguments: Record<string, unknown> };
   delayMs?: number;
   reject?: boolean;
+  overflow?: boolean;
   promptTokens?: number;
 }
 
@@ -38,9 +39,9 @@ async function startMockOpenAIServer(turns: ScriptedTurn[]) {
 
     const plan = turns[Math.min(idx, turns.length - 1)]!;
     idx += 1;
-    if (plan.reject) {
+    if (plan.reject || plan.overflow) {
       res.writeHead(400, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ error: { type: "invalid_request_error", message: "bad edited context" } }));
+      res.end(JSON.stringify({ error: { type: "invalid_request_error", message: plan.overflow ? "Your input exceeds the context window of this model" : "bad edited context" } }));
       return;
     }
 
@@ -558,3 +559,87 @@ test("M5 a moved or missing raw anchor never consumes a new prompt at the same a
   assert.deepEqual(stitch([anchor, next], override), [edited, next]);
   assert.deepEqual(stitch([old, next], override), [edited, next]);
 });
+
+for (const mode of ["manual", "overflow"] as const) {
+  test(`M5 ${mode} compaction resumes an edited context without a new user message`, async t => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-resume-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const transcriptPath = path.join(cwd, "transcript.json");
+    const bash = (id: string, command: string) => ({ toolCall: { id, name: "bash", arguments: { command } } });
+    const mock = await startMockOpenAIServer([
+      { text: "OLD_REPLY" },
+      bash("write-edit", `printf '%s' '[{"role":"user","content":"EDITED_HISTORY","timestamp":1}]' > transcript.json`),
+      mode === "overflow"
+        ? bash("once", "printf x >> receipt; printf EFFECT_RESULT")
+        : { text: "RECENT_REPLY" },
+      ...(mode === "overflow" ? [{ overflow: true }] : []),
+      { text: "CHECKPOINT" },
+      ...(mode === "overflow" ? [{ text: "RETRY_REPLY" }] : []),
+      { text: "REOPEN_REPLY" },
+    ]);
+    t.after(() => mock.close());
+    const modelRuntime = await createOfflineRuntime(mock.url);
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 },
+      retry: { enabled: false },
+    });
+    async function start(sessionManager: InstanceType<typeof SessionManager>) {
+      const agentDir = path.join(cwd, "agent");
+      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+        extensionFactories: [createShePiExtension({ transcriptPath, enableBridge: false })] });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+        model: makeMockModel(mock.url), resourceLoader, sessionManager, tools: ["bash"] });
+      await session.bindExtensions({});
+      t.after(() => session.dispose());
+      return session;
+    }
+
+    const sm = SessionManager.create(cwd, cwd);
+    const session = await start(sm);
+    await session.prompt("DELETED_HISTORY ".repeat(150));
+    await session.prompt("ACTIVE_USER");
+    const summaryIndex = mode === "overflow" ? 4 : 3;
+    const wire = (index: number) => JSON.stringify(mock.captured[index]?.body.messages ?? []);
+    assert.match(wire(2), /EDITED_HISTORY/);
+    assert.doesNotMatch(wire(2), /DELETED_HISTORY|OLD_REPLY/);
+    const overrideIndex = sm.getBranch().findIndex(e => e.type === "custom" && e.customType === "she_pi_transcript_override");
+    assert.ok(overrideIndex >= 0);
+    assert.ok(!sm.getBranch().slice(overrideIndex + 1).some(e => e.type === "message" && e.message.role === "user"));
+
+    if (mode === "manual") await session.compact();
+    assert.equal(mock.captured.length, mode === "overflow" ? 6 : 4);
+    assert.match(wire(summaryIndex), /EDITED_HISTORY/);
+    assert.doesNotMatch(wire(summaryIndex), /DELETED_HISTORY|OLD_REPLY|EFFECT_RESULT|RECENT_REPLY/);
+    assert.ok(sm.getBranch().some(e => e.type === "compaction"));
+
+    function assertRetained(index: number) {
+      assert.match(wire(index), /CHECKPOINT/);
+      assert.doesNotMatch(wire(index), /DELETED_HISTORY|OLD_REPLY|EDITED_HISTORY/);
+      if (mode === "manual") {
+        assert.match(wire(index), /RECENT_REPLY/);
+        return;
+      }
+      const messages = mock.captured[index]!.body.messages;
+      const assistant = messages.findIndex((m: any) => m.tool_calls?.some((call: any) => call.id === "once"));
+      const results = messages.filter((m: any) => m.role === "tool" && m.tool_call_id === "once");
+      assert.ok(assistant >= 0);
+      assert.equal(results.length, 1);
+      assert.equal(messages[assistant + 1], results[0]);
+      assert.match(results[0].content, /EFFECT_RESULT/);
+      assert.equal(wire(index).match(/EFFECT_RESULT/g)?.length, 2); // call argument and the result
+      assert.equal(fs.readFileSync(path.join(cwd, "receipt"), "utf8"), "x");
+    }
+    if (mode === "overflow") {
+      assertRetained(5);
+      assert.equal(session.messages.at(-1)?.stopReason, "stop");
+    }
+
+    session.dispose();
+    const reopened = await start(SessionManager.open(sm.getSessionFile()!, cwd));
+    const reopenIndex = mock.captured.length;
+    await reopened.prompt("NEW_USER");
+    assertRetained(reopenIndex);
+    assert.equal(wire(reopenIndex).match(/NEW_USER/g)?.length, 1);
+  });
+}

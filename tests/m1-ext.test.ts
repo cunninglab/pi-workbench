@@ -782,37 +782,48 @@ test("M1 changed model and system instructions need a new usage measurement", as
   assert.deepEqual(caps.map(cap => cap === model.maxTokens), [true, false, true, false, true, false], JSON.stringify(caps));
 });
 
-test("M1 abrupt reopen between Bash and context keeps the pending deletion and result", async t => {
-  const command = `printf x >> effect; printf '%s' '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]' > transcript.json; printf RESULT`;
-  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [
-    { text: "FIRST" }, { toolCall: { id: "once", name: "bash", arguments: { command } } }, { text: "done" },
-  ]);
-  const original = await open(sm);
-  await original.prompt("REMOVED_TEXT ".repeat(40));
-  await original.prompt("edit now");
-  const entries = sm.getBranch();
-  const cut = entries.findLast(e => e.type === "message" && e.message.role === "toolResult");
-  assert.ok(cut);
-  const journal = fs.readFileSync(sm.getSessionFile()!, "utf8").trim().split("\n");
-  const index = journal.findIndex(line => JSON.parse(line).id === cut.id);
-  assert.ok(index > 0);
-  const snapshot = path.join(cwd, "before-hook.jsonl");
-  fs.writeFileSync(snapshot, journal.slice(0, index + 1).join("\n") + "\n");
-  original.dispose();
-  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]');
-  const reopened = await open(SessionManager.open(snapshot, cwd));
-  const before = mock.captured.length;
-  await assert.rejects(reopened.compact(), /Compaction cancelled/);
-  assert.equal(mock.captured.length, before);
-  await reopened.prompt("resume");
-  assert.equal(mock.captured.length, before + 1);
-  const wire = mock.captured[before]!.body.messages;
-  assert.doesNotMatch(JSON.stringify(wire), /REMOVED_TEXT/);
-  assert.equal(wire.find((m: { role: string }) => m.role === "user").content, "AFTER_EDIT");
-  assert.match(JSON.stringify(wire), /RESULT.*resume/);
-  assert.equal(wire.filter((m: { tool_call_id?: string }) => m.tool_call_id === "once").length, 1);
-  assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
-});
+for (const recorded of [true, false]) {
+  test(`M1 abrupt reopen keeps deletion (Bash result recorded: ${recorded})`, async t => {
+    const command = `printf x >> effect; printf '%s' '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]' > transcript.json; printf RESULT`;
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [
+      { text: "FIRST" }, { toolCall: { id: "once", name: "bash", arguments: { command } } }, { text: "done" },
+    ]);
+    const original = await open(sm);
+    await original.prompt("REMOVED_TEXT ".repeat(40));
+    await original.prompt("edit now");
+    const entries = sm.getBranch();
+    const cut = entries.findLast(e => e.type === "message" &&
+      (recorded ? e.message.role === "toolResult" : e.message.role === "assistant" && e.message.stopReason === "toolUse"));
+    assert.ok(cut);
+    const journal = fs.readFileSync(sm.getSessionFile()!, "utf8").trim().split("\n");
+    const index = journal.findIndex(line => JSON.parse(line).id === cut.id);
+    assert.ok(index > 0);
+    const snapshot = path.join(cwd, "before-hook.jsonl");
+    fs.writeFileSync(snapshot, journal.slice(0, index + 1).join("\n") + "\n");
+    original.dispose();
+    fs.writeFileSync(transcriptPath, '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]');
+    const reopened = await open(SessionManager.open(snapshot, cwd));
+    const before = mock.captured.length;
+    await assert.rejects(reopened.compact(), /Compaction cancelled/);
+    assert.equal(mock.captured.length, before);
+    await reopened.prompt("resume");
+    assert.equal(mock.captured.length, before + 1);
+    const wire = mock.captured[before]!.body.messages;
+    assert.doesNotMatch(JSON.stringify(wire), /REMOVED_TEXT/);
+    assert.equal(wire.find((m: { role: string }) => m.role === "user").content, "AFTER_EDIT");
+    const result = wire.find((m: { tool_call_id?: string }) => m.tool_call_id === "once");
+    assert.match(result.content, recorded ? /^RESULT/ : /outcome unknown/i);
+    assert.match(JSON.stringify(wire), /resume/);
+    if (!recorded) {
+      assert.doesNotMatch(result.content, /^RESULT/);
+      const raw = SessionManager.open(snapshot, cwd).getBranch();
+      assert.ok(!raw.some((e: { type: string; message?: { role: string } }) =>
+        e.type === "message" && e.message?.role === "toolResult"));
+    }
+    assert.equal(wire.filter((m: { tool_call_id?: string }) => m.tool_call_id === "once").length, 1);
+    assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
+  });
+}
 
 for (const mode of ["manual Bash", "repair checkpoint", "before rename", "second reopen", "edit after recovery", "rewrite old bytes", "legacy image", "lost runtime file"] as const) {
   test(`M1 reopen (${mode}) uses the actual disk boundary`, async t => {
@@ -1026,4 +1037,45 @@ test("M1 edits after a failed repair rename cannot silently drop the committed t
   const wire = JSON.stringify(mock.captured[1]!.body.messages);
   assert.match(wire, /PERMITTED.*BEFORE_REPAIR.*REPAIRED_ONCE.*RESUME/);
   assert.doesNotMatch(wire, /DROPPED/);
+});
+
+for (const summary of [true, false]) {
+  test(`M1 interrupted tree switch never imports a sibling draft (summary: ${summary})`, async t => {
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "answer" }]);
+    const session = await open(sm);
+    await session.prompt("SHARED_ROOT");
+    const root = sm.getLeafId()!;
+    await session.prompt("TARGET_BRANCH");
+    const target = sm.getLeafId()!;
+    await session.navigateTree(root);
+    await session.prompt("SIBLING_ONLY");
+    assert.match(fs.readFileSync(transcriptPath, "utf8"), /SIBLING_ONLY/);
+    if (summary) sm.branchWithSummary(target, "TREE_SUMMARY");
+    else {
+      sm.branch(target);
+      sm.appendMessage({ role: "user", content: "BACK_ON_TARGET", timestamp: Date.now() });
+    }
+    const file = sm.getSessionFile()!;
+    session.dispose();
+    const reopened = await open(SessionManager.open(file, cwd));
+    await reopened.prompt("RESUME");
+    const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.doesNotMatch(wire, /SIBLING_ONLY/);
+    assert.match(wire, summary ? /TARGET_BRANCH.*TREE_SUMMARY.*RESUME/ : /TARGET_BRANCH.*BACK_ON_TARGET.*RESUME/);
+  });
+}
+
+test("M1 a tree summary cannot send raw messages hidden by an edit", async t => {
+  const { transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "answer" }]);
+  const session = await open(sm);
+  await session.prompt("ROOT");
+  const root = sm.getLeafId()!;
+  await session.prompt("REMOVED_BY_EDIT");
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"SAFE_ONLY","timestamp":1}]');
+  await session.prompt("PROCEED");
+  const before = mock.captured.length;
+  const navigation = await session.navigateTree(root, { summarize: true });
+  assert.equal(mock.captured.length, before);
+  assert.ok(navigation.cancelled);
+  assert.equal((await session.navigateTree(root)).cancelled, false);
 });

@@ -243,12 +243,15 @@ export class CallTrace {
     if (!pending) return;
     try {
       const ts = Date.now();
+      let error: string | null = null;
+      if (message.stopReason === "aborted") error = "aborted";
+      else if (message.errorMessage || message.stopReason === "error") {
+        error = (pending.status ?? 0) >= 400 ? "HTTP error" : "request failed";
+      }
       // Provider error bodies can echo credentials or the entire request.
       append(this.requests, JSON.stringify(sanitize({ n: this.n, kind: "response", ts,
         latency_ms: ts - pending.ts, status: pending.status ?? null, headers: pending.headers ?? {},
-        usage: message.usage, stopReason: message.stopReason,
-        error: message.stopReason === "aborted" ? "aborted" :
-          message.errorMessage || message.stopReason === "error" ? "provider error" : null })));
+        usage: message.usage, stopReason: message.stopReason, error })));
     } catch { /* Best effort. */ }
   }
 

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ImageContent, Usage } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Model, Usage } from "@earendil-works/pi-ai";
 
 export interface Anchor {
   syncedRawCount: number;
@@ -10,8 +11,12 @@ export interface Anchor {
   timestamp?: number;
 }
 
+type Assistant = Extract<AgentMessage, { role: "assistant" }>;
+type DraftMessage = Exclude<AgentMessage, Assistant> | (Omit<Assistant, "usage"> & { usage?: never });
+export type ViewMessage = DraftMessage | AgentMessage;
+
 export interface Transcript extends Anchor {
-  messages: AgentMessage[];
+  messages: DraftMessage[];
 }
 
 export function identity(message: AgentMessage) {
@@ -33,8 +38,32 @@ export function tail(raw: AgentMessage[], anchor: Anchor) {
     (m.role === "user" && m.timestamp === anchor.timestamp));
 }
 
-export function stitch(raw: AgentMessage[], override?: Transcript): AgentMessage[] {
-  return override ? override.messages.concat(tail(raw, override)) : raw;
+export function stitch(raw: AgentMessage[], override?: Transcript): ViewMessage[] {
+  return override ? [...override.messages, ...tail(raw, override)] : raw;
+}
+
+export function draftMessage(message: ViewMessage): DraftMessage {
+  if (message.role !== "assistant") return message;
+  const { usage, ...draft } = message;
+  return draft;
+}
+
+export function sameDraftJSON(edited: DraftMessage[], current: ViewMessage[]) {
+  return isDeepStrictEqual(JSON.parse(JSON.stringify(edited)), JSON.parse(JSON.stringify(current.map(draftMessage))));
+}
+
+export function sdkMessages(messages: ViewMessage[], model: Model<Api> | undefined, edited?: Transcript): AgentMessage[] {
+  return messages.map((message, i): AgentMessage => {
+    // Pi compares timestamps across the prefix. Draft times cannot veto later measurements.
+    const m = edited && i < edited.messages.length &&
+      (!Number.isFinite(message.timestamp) || message.timestamp > (edited.timestamp ?? 0))
+      ? { ...message, timestamp: 0 } : message;
+    if (m.role !== "assistant") return m;
+    if (m.usage && model && m.provider === model.provider && m.model === model.id && m.api === model.api) return m;
+    // Pi 1.12 skips all-zero usage when selecting a measured prefix.
+    return { ...m, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  });
 }
 
 export function hash(text: string): string {
@@ -126,7 +155,7 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.cwd()): AgentMessage[] {
+export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.cwd()): DraftMessage[] {
   if (!Array.isArray(rawItems)) throw new Error("Transcript must be a JSON array");
   const pending = new Set<string>();
   const messages = rawItems.map((item: unknown, index) => {
@@ -148,9 +177,13 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
       if (!record(block) || typeof block.type !== "string") {
         throw new Error(`Invalid content block at message ${index}`);
       }
+      if ((block.type === "text" && typeof block.text !== "string") ||
+          (block.type === "thinking" && typeof block.thinking !== "string")) {
+        throw new Error(`Invalid text at message ${index}`);
+      }
       if (block.type === "image_file") return readImage(block.path, cwd);
       if (block.type === "toolCall") {
-        if (item.role !== "assistant" || typeof block.id !== "string" ||
+        if (item.role !== "assistant" || typeof block.name !== "string" || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {
           throw new Error(`unpaired or duplicate toolCall at message ${index}`);
         }
@@ -158,10 +191,14 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
       }
       return block;
     });
+    if (item.role === "assistant") {
+      const { usage, ...draft } = item;
+      return { ...draft, content };
+    }
     return { ...item, content };
   });
   if (pending.size) throw new Error(`unpaired toolCall: ${[...pending].join(", ")}`);
-  return messages as AgentMessage[];
+  return messages as DraftMessage[];
 }
 
 export function buildFreehandSystemPrompt(transcriptPath: string): string {

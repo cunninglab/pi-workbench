@@ -22,6 +22,20 @@ Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Repeat `-
 
 Pi exposes installed skills through `/skill:<name>`. For example, invoke the pstack why skill with `/skill:why PROBE` in Pi.
 
+## Transcript edits (Pi 1.12.0)
+
+Use one writer per session. Finish the edit before Bash returns, preferably with a single rename.
+Pi reads the file at a request boundary. Two processes writing the same file do **not** merge.
+Edits to top-level assistant `usage` have no effect. The original Pi journal owns the receipts.
+A content edit replaces the working prefix, including responses to the old context that arrived
+during editing. Pi estimates the new prefix until it has a measurement for it. Estimates can be wrong.
+
+Adoption means **saved locally**, not accepted by a provider. A failed request no longer restores
+removed text or reports an error as a user message. If the draft fails validation, Pi stops the
+turn. Repair the JSON array at the displayed `transcript.json` path (including call/result pairs),
+then continue the same session. Do not replay the last Bash action. A deletion here does not erase
+history, traces, or requests already sent.
+
 ## Calltrace
 
 By default, calltrace stores provider requests, response metadata and context edits in

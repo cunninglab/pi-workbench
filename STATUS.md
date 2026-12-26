@@ -23,5 +23,5 @@
 ## 4. Operational Guardrails
 - **LIVE SERVICE**: `she-pi-hub.service` runs from the main checkout of this repository. Never edit runtime files casually or restart the service without verifying `npm test` and user consent.
 
-## 5. Next Priority
-- Maintain stability while `cunninglab/she` completes Safari sanity check and macOS portability; only apply targeted bug/security fixes here.
+## 5. Maintenance candidate
+- `fix/context-usage`: isolate work-draft receipts from Pi estimates. Original failure reproduced at `e41081a`. Independent review and global activation still pending. No changes to the Hub protocol or tool surface.

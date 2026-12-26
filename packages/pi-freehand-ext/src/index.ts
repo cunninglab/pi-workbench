@@ -6,8 +6,8 @@ import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
-  buildFreehandSystemPrompt, capture, hash, identity, parseTranscript, stitch, tail, TurnTelemetry,
-  validateAndNormalizeTranscript, type Anchor, type Transcript,
+  buildFreehandSystemPrompt, capture, draftMessage, hash, identity, parseTranscript, sameDraftJSON, sdkMessages,
+  stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
 } from "./transcript.ts";
 
 export interface ShePiExtensionOptions {
@@ -20,8 +20,9 @@ export interface ShePiExtensionOptions {
 }
 
 const overrideType = "she_pi_transcript_override";
+const blockedType = "she_pi_blocked_draft";
 
-function visible(message: AgentMessage) {
+function visible(message: ViewMessage) {
   return message.role !== "system";
 }
 
@@ -110,24 +111,24 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let lastWrittenHash: string | undefined;
     let override: Transcript | undefined;
     let cursor: Anchor = capture([]);
-    let lastGoodOverride: Transcript | undefined;
-    let lastGoodMessages: AgentMessage[] = [];
-    let lastGoodCursor: Anchor = cursor;
-    let editPending = false;
-    let beforeEdit: AgentMessage[] = [];
-    let diagnostic: string | undefined;
+    let blocked = false;
+    let loadoutChanged = false;
     let telemetry = new TurnTelemetry();
-    let messages: AgentMessage[] = [];
+    let messages: ViewMessage[] = [];
     const toolOutput = new Map<string, string>();
 
     function reload(ctx: ExtensionContext) {
       lastWrittenHash = undefined;
       toolOutput.clear();
       const sm = ctx.sessionManager;
-      const saved = sm.getBranch().findLast(entry => entry.type === "compaction" ||
+      const branch = sm.getBranch();
+      const saved = branch.findLast(entry => entry.type === "compaction" ||
         (entry.type === "custom" && entry.customType === overrideType));
       override = saved?.type === "custom" ? saved.data as Transcript : undefined;
+      if (override) override = { ...override, messages: override.messages.map(draftMessage) };
       const projection = sm.buildSessionProjection();
+      loadoutChanged = projection.messages.findLast(m => m.role === "system" ||
+        (m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted" && m.usage?.totalTokens > 0))?.role === "system";
       const raw = projection.messages.filter(visible);
       if (saved?.type === "custom" && override && !override.fingerprint) {
         // M1 stored the edit at the request boundary. Recover its anchor from
@@ -136,12 +137,17 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         const prefix = projection.entries.slice(0, Math.max(0, index)).flatMap(e => e.messages).filter(visible);
         override = { ...capture(prefix), messages: override.messages };
       }
-      lastGoodOverride = override;
-      messages = lastGoodMessages = stitch(raw, override);
-      cursor = lastGoodCursor = capture(raw);
-      editPending = false;
-      beforeEdit = [];
-      diagnostic = undefined;
+      messages = stitch(raw, override);
+      const barrier = branch.findLast(e => e.type === "custom" && e.customType === blockedType);
+      const pending = barrier?.type === "custom" ? barrier.data as Anchor | null : null;
+      blocked = !!pending;
+      cursor = pending ?? capture(raw);
+    }
+
+    function changedDraft() {
+      if (!blocked && !lastWrittenHash) return;
+      const text = fs.readFileSync(transcriptPath, "utf8");
+      if (blocked || hash(text) !== lastWrittenHash) return text;
     }
 
     function writeTranscript() {
@@ -150,36 +156,31 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       lastWrittenHash = hash(text);
     }
 
-    function finishEdit(error?: string) {
-      if (!editPending) return;
-      editPending = false;
-      if (error !== undefined) {
-        diagnostic = `[harness] the API rejected your edited transcript (${error}); restored last good transcript.`;
-        override = lastGoodOverride;
-        messages = lastGoodMessages;
-        cursor = lastGoodCursor;
-        writeTranscript();
-      } else {
-        pi.appendEntry(overrideType, override);
-      }
-      const status = error === undefined ? "adopted" : "rejected";
-      trace?.edit(status, beforeEdit.length, messages.length, error === undefined ? undefined : "Provider rejected edit");
-      bridge?.emit({ kind: "context_edited", status,
-        beforeLen: beforeEdit.length, afterLen: messages.length, messages: messages.filter(visible), note: diagnostic });
-      beforeEdit = [];
+    function pendingDraft() {
+      if (blocked) return true;
+      try { return changedDraft() !== undefined; } catch { return true; }
     }
+
+    pi.on("cache_warming_decision", () => {
+      if (active && pendingDraft()) return { action: "stop" };
+    });
 
     function resync(ctx: ExtensionContext) {
       if (!active) return;
       const beforeLen = messages.length;
       reload(ctx);
+      if (blocked) return;
       writeTranscript();
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
+    pi.on("session_before_tree", () => {
+      if (active && pendingDraft()) return { cancel: true };
+    });
     pi.on("session_tree", (_, ctx) => resync(ctx));
     pi.on("session_before_compact", ({ reason, preparation, branchEntries, willRetry }, ctx) => {
-      if (!active || !override) return;
-      if (editPending) return { cancel: true };
+      if (!active) return;
+      if (pendingDraft()) return { cancel: true };
+      if (!override) return;
       const projection = ctx.sessionManager.buildSessionProjection();
       const raw = projection.messages.filter(visible);
       const effective = stitch(raw, override);
@@ -198,7 +199,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         : kept && { id: kept.id, cut };
       if (!boundary) return { cancel: true };
       preparation.firstKeptEntryId = boundary.id;
-      preparation.messagesToSummarize = override.messages.concat(suffix.slice(0, boundary.cut));
+      preparation.messagesToSummarize = sdkMessages([...override.messages, ...suffix.slice(0, boundary.cut)], undefined, override);
       preparation.tokensBefore = tokens;
       preparation.previousSummary = undefined;
       preparation.turnPrefixMessages = [];
@@ -263,7 +264,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", thinkingLevel: pi.getThinkingLevel(),
           isStreaming: !ctx.isIdle(), updatedAt: Date.now(), pid: process.pid,
         }),
-        getMessages: () => (editPending ? beforeEdit : messages).filter(visible),
+        getMessages: () => messages.filter(visible),
         onPrompt(text, images, deliverAs) {
           const content = images.length
             ? (text ? [{ type: "text" as const, text }, ...images] : images)
@@ -291,35 +292,43 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       systemPromptOptions.selectedTools = ["bash"];
     });
 
-    // Read before writing. A bash edit can arrive before the turn ends.
+    function commitDraft(draft: Transcript) {
+      const beforeLen = messages.length;
+      pi.appendEntry(overrideType, draft);
+      override = draft;
+      messages = draft.messages;
+      trace?.edit("adopted", beforeLen, messages.length);
+      bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages });
+    }
+
     pi.on("context", ({ messages: raw }, ctx) => {
       if (!active) return;
-      const previous = cursor;
       messages = stitch(raw, override);
-      cursor = capture(raw);
-      let note = diagnostic;
-      diagnostic = undefined;
-      const disk = lastWrittenHash && fs.existsSync(transcriptPath)
-        ? fs.readFileSync(transcriptPath, "utf8") : undefined;
-      if (disk !== undefined && hash(disk) !== lastWrittenHash) {
-        const beforeLen = messages.length;
-        try {
-          const edited = validateAndNormalizeTranscript(parseTranscript(disk).concat(tail(raw, previous)), ctx.cwd);
-          beforeEdit = messages;
-          messages = edited;
-          override = { ...cursor, messages };
-          editPending = true;
-        } catch (error) {
-          note = `Transcript edit rejected. ${error instanceof Error ? error.message : String(error)}`;
-          trace?.edit("rejected", beforeLen, messages.length, note);
-          bridge?.emit({ kind: "context_edited", beforeLen, afterLen: messages.length, status: "rejected", note });
+      try {
+        const disk = changedDraft();
+        const next = capture(raw);
+        if (disk !== undefined) {
+          const rows = parseTranscript(disk).concat(tail(raw, cursor));
+          const edited = validateAndNormalizeTranscript(rows, ctx.cwd);
+          if (!sameDraftJSON(edited, messages)) commitDraft({ ...next, messages: edited });
         }
+        writeTranscript();
+        cursor = next;
+        if (blocked) pi.appendEntry(blockedType, null);
+        blocked = false;
+        const wire = sdkMessages(messages, loadoutChanged ? undefined : ctx.model, override);
+        return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
+      } catch {
+        ctx.abort();
+        const note = "Local transcript error. Repair transcript.json before continuing.";
+        if (!blocked) pi.appendEntry(blockedType, cursor);
+        blocked = true;
+        const length = messages.length;
+        trace?.edit("rejected", length, length, note);
+        bridge?.emit({ kind: "context_edited", beforeLen: length, afterLen: length, status: "rejected", note });
+        ctx.ui.notify(note, "error");
+        return { messages: [] };
       }
-      writeTranscript();
-
-      const wire = telemetry.render(messages, ctx.model?.contextWindow);
-      if (note) wire.push({ role: "user", content: note, timestamp: Date.now() });
-      return { messages: wire };
     });
 
     pi.on("before_provider_request", ({ payload }) => {
@@ -358,22 +367,19 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           channel: event.type === "text_delta" ? "text" : "thinking", delta: event.delta });
       }
     });
-    function complete(message: Extract<AgentMessage, { role: "assistant" }>) {
-      trace?.finish(message);
-      if (message.errorMessage !== undefined || message.stopReason === "error" || message.stopReason === "aborted") {
-        finishEdit(message.errorMessage || message.stopReason);
+    pi.on("message_end", ({ message }) => {
+      if (!active) return;
+      if (message.role === "system") {
+        loadoutChanged = true;
         return;
       }
-      finishEdit();
-      lastGoodOverride = override;
-      lastGoodMessages = messages;
-      lastGoodCursor = cursor;
-      telemetry.record(message.usage);
-    }
-
-    pi.on("message_end", ({ message }) => {
-      if (!active || !visible(message)) return;
-      if (message.role === "assistant") complete(message);
+      if (message.role === "assistant") {
+        trace?.finish(message);
+        if (message.errorMessage === undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
+          if (message.usage.totalTokens > 0) loadoutChanged = false;
+          telemetry.record(message.usage);
+        }
+      }
       messages = [...messages, message];
       if (!bridge) return;
       const content = "content" in message ? message.content : [];
@@ -402,16 +408,10 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         preview: text.slice(0, 500) });
     });
     pi.on("agent_start", (_, ctx) => status(ctx, true));
-    pi.on("agent_end", (event, ctx) => {
-      if (editPending) {
-        const last = event.messages.at(-1);
-        if (last?.role === "assistant") complete(last);
-        else finishEdit("interrupted");
-      }
-      status(ctx, false);
-    });
+    pi.on("agent_end", (_, ctx) => status(ctx, false));
     pi.on("session_shutdown", async (_, ctx) => {
       const sm: Manager = ctx.sessionManager;
+      if (active && !blocked && pendingDraft()) pi.appendEntry(blockedType, cursor);
       if (sm[ownerKey] === owner) delete sm[ownerKey];
       active = false;
       trace = undefined;

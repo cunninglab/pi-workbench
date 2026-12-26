@@ -824,3 +824,69 @@ test("M1 abrupt reopen between Bash and context keeps the pending deletion and r
   assert.equal(wire.filter((m: { tool_call_id?: string }) => m.tool_call_id === "once").length, 1);
   assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
 });
+
+for (const mode of ["manual Bash", "repair checkpoint", "legacy image"] as const) {
+  test(`M1 reopen after ${mode} uses the actual disk boundary`, async t => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-boundary-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const transcriptPath = path.join(cwd, "transcript.json");
+    const agentDir = path.join(cwd, "agent");
+    const mock = await startMockOpenAIServer([{ text: "REPLY" }]);
+    t.after(() => mock.close());
+    const modelRuntime = await createOfflineRuntime(mock.url);
+    t.after(() => modelRuntime.dispose());
+    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
+    async function open(manager: PiSessionManager) {
+      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+        extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+      await resourceLoader.reload();
+      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime, sessionManager: manager,
+        model: makeMockModel(mock.url), resourceLoader, tools: ["bash"] });
+      t.after(() => session.dispose());
+      await session.bindExtensions({});
+      return session;
+    }
+    const sm: PiSessionManager = SessionManager.create(cwd, cwd);
+    const original = await open(sm);
+    await original.prompt("NO_RESTORE ".repeat(30));
+    const file = sm.getSessionFile()!;
+    const draft = [{ role: "user", content: "PERMITTED", timestamp: 1 }];
+    if (mode === "manual Bash") {
+      await original.executeBash(`printf '%s' '${JSON.stringify(draft)}' > transcript.json; printf BASH_DONE`);
+    } else if (mode === "legacy image") {
+      const raw = sm.buildSessionProjection().messages.filter(m => m.role !== "system");
+      const image = { role: "assistant", timestamp: 2, content: [{ type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 }] };
+      sm.appendCustomEntry("she_pi_transcript_override", { ...capture(raw), messages: [...draft, image] });
+      fs.writeFileSync(transcriptPath, JSON.stringify([...draft, image]));
+    } else {
+      fs.writeFileSync(transcriptPath, "{broken");
+      await original.prompt("BEFORE_REPAIR");
+      fs.writeFileSync(transcriptPath, JSON.stringify(draft));
+      await original.prompt("REPAIRED_ONCE");
+      const rows = fs.readFileSync(file, "utf8").trim().split("\n");
+      const save = rows.findLastIndex(line => JSON.parse(line).customType === "she_pi_transcript_override");
+      assert.ok(save > 0);
+      fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
+    }
+    original.dispose();
+    const reopened = await open(SessionManager.open(file, cwd));
+    const before = mock.captured.length;
+    if (mode === "legacy image") {
+      await reopened.prompt("BLOCKED");
+      assert.equal(reopened.messages.at(-1)?.stopReason, "aborted");
+      assert.equal(mock.captured.length, before);
+      assert.match(fs.readFileSync(transcriptPath, "utf8"), /image\/png/);
+      fs.writeFileSync(transcriptPath, JSON.stringify(draft));
+    }
+    await reopened.prompt("RESUME");
+    assert.equal(mock.captured.length, before + 1);
+    const wire = JSON.stringify(mock.captured[before]!.body.messages);
+    assert.doesNotMatch(wire, /NO_RESTORE/);
+    assert.match(wire, /PERMITTED.*RESUME/);
+    if (mode === "manual Bash") assert.match(wire, /REPLY.*BASH_DONE/);
+    if (mode === "repair checkpoint") {
+      assert.equal(wire.match(/BEFORE_REPAIR/g)?.length, 1);
+      assert.equal(wire.match(/REPAIRED_ONCE/g)?.length, 1);
+    }
+  });
+}

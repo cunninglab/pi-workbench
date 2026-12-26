@@ -45,7 +45,10 @@ the draft. Do not unlink the file or share its path between sessions.
 
 If recovery is blocked, fix file permissions and use `/reload` or reopen the session. If Pi reports
 a conflict after interrupted publication, move the unresolved draft aside first. Reapply the
-relevant edits to the recovered view. Pi cannot reconstruct a Bash result that never reached the journal.
+relevant edits to the recovered view. A missing Bash result in a recovered suffix is marked
+unknown, not reconstructed. Check the actual effects before considering a retry.
+After a draft edit, use tree navigation without a summary. Pi's branch summarizer reads raw
+journal entries, so this extension declines that operation on branches with edited history.
 
 ## Calltrace
 

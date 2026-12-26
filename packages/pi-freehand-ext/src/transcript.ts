@@ -38,6 +38,28 @@ export function tail(raw: AgentMessage[], anchor: Anchor) {
     (m.role === "user" && m.timestamp === anchor.timestamp));
 }
 
+// Pi 1.12 synthesizes missing results during provider conversion. A recovered native
+// tail needs the same pairing before draft validation, without claiming Bash failed.
+export function recoveredTail(rows: AgentMessage[]): AgentMessage[] {
+  const result: AgentMessage[] = [];
+  const pending = new Map<string, string>();
+  for (const row of rows) {
+    if (row.role === "toolResult") pending.delete(row.toolCallId);
+    else if (pending.size) {
+      for (const [toolCallId, toolName] of pending) {
+        result.push({ role: "toolResult", toolCallId, toolName, isError: true, timestamp: row.timestamp,
+          content: [{ type: "text", text: "Runtime: no result recorded; outcome unknown. Verify before retrying." }] });
+      }
+      pending.clear();
+    }
+    result.push(row);
+    if (row.role === "assistant") {
+      for (const block of row.content) if (block.type === "toolCall") pending.set(block.id, block.name);
+    }
+  }
+  return result;
+}
+
 export function stitch(raw: AgentMessage[], override?: Transcript): ViewMessage[] {
   return override ? [...override.messages, ...tail(raw, override)] : raw;
 }

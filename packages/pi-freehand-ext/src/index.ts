@@ -8,7 +8,7 @@ import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
   buildFreehandSystemPrompt, capture, hash, identity, parseTranscript, sameDraftJSON, sdkMessages,
-  stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
+  recoveredTail, stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
 } from "./transcript.ts";
 
 export interface ShePiExtensionOptions {
@@ -27,6 +27,10 @@ const publishedType = "she_pi_draft_published";
 interface Publication extends Anchor {
   written: string;
   consumed?: string;
+}
+
+function publicationEntry(e: SessionEntry) {
+  return e.type === "custom" && (e.customType === cursorType || e.customType === overrideType);
 }
 
 function visible(message: ViewMessage) {
@@ -155,21 +159,26 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
       messages = stitch(raw, override);
       cursor = invalidOverride && override ? override : capture(raw);
-      if (!reopening || invalidOverride) return;
+      if (!reopening || !sm.getSessionFile()) return;
 
-      const edit = branch.findLastIndex(e => e.type === "custom" &&
-        (e.customType === cursorType || e.customType === overrideType));
-      const entry = branch[edit];
+      // A draft file belongs to a session, not a single branch of its journal.
+      const history = sm.getEntries();
+      const edit = history.findLastIndex(publicationEntry);
+      const entry = history[edit];
       const point = entry?.type === "custom" ? entry.data as Publication : undefined;
-      const compacted = branch.findLastIndex(e => e.type === "compaction") > edit;
-      if (!compacted && !point?.written) return;
-      const receipt = branch[edit + 1];
-      const complete = receipt?.type === "custom" && receipt.customType === publishedType && receipt.data === point?.written;
+      const local = branch.findLastIndex(publicationEntry);
+      const reset = entry?.id !== branch[local]?.id ||
+        branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary") > local;
+      if (!reset && !point?.written) return;
+      const receipt = history[edit + 1];
+      const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
+        receipt.customType === publishedType && receipt.data === point?.written;
       const disk = fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? diskSnapshot() : undefined;
-      if (!compacted && complete && point && disk) {
+      if (!reset && complete && point && disk) {
         cursor = published = point;
         return;
       }
+      if (invalidOverride) throw new Error("Invalid saved draft on another branch");
       if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
         throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }
@@ -244,8 +253,14 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       ready = true;
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
-    pi.on("session_before_tree", () => {
-      if (active && pendingDraft()) return { cancel: true };
+    pi.on("session_before_tree", ({ preparation }, ctx) => {
+      if (!active) return;
+      if (pendingDraft()) return { cancel: true };
+      if (preparation.userWantsSummary && ctx.sessionManager.getBranch().some(e =>
+        e.type === "custom" && e.customType === overrideType)) {
+        ctx.ui.notify("Tree summaries read raw history. Navigate without a summary after editing a draft.", "warning");
+        return { cancel: true };
+      }
     });
     pi.on("session_tree", (_, ctx) => resync(ctx));
     pi.on("session_before_compact", ({ reason, preparation, branchEntries, willRetry }, ctx) => {
@@ -373,7 +388,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         const disk = readDraft();
         let edited: Transcript["messages"] | undefined;
         if (disk?.changed) {
-          const rows = parseTranscript(disk.text).concat(tail(raw, cursor));
+          const rows = parseTranscript(disk.text).concat(recoveredTail(tail(raw, cursor)));
           const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
           if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
         }

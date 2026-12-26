@@ -2,14 +2,14 @@
 
 > Overwrite in place at milestone boundaries (≤ 50 lines). Git history holds commit logs.
 
-## 1. Isolated maintenance candidate
+## 1. Active deployment
 
-- The live service still runs from the separate main checkout at b542687. This worktree is for local verification only.
-- Pi 1.12.0, Node 26.13.1 and TypeScript 5.9.3 verified. Bash remains the sole model tool. Skill loading and cache keys keep their defaults.
-- The telemetry line reports the last successful request's input and the current window separately. It does not estimate the upcoming request.
-- With no new user message after a transcript edit, compaction can retain a complete assistant suffix. Unsafe boundaries still cancel. Original user messages stay in the journal. Retry context may only contain a summary of edited instructions.
-- Recommended branch `research/pi-core` at code commit `62a605e`. Strict type check clean. All 28 tests passed, including Pi loopback overflow and Chromium.
-- The transcript path remains in its original position. The separate prefix experiment did not show cross-session cache reuse.
+- Local main includes `research/pi-core` at `d26c46d` on 2026-12-26. The global Pi extension links to this checkout. The Hub uses the same sources on loopback.
+- Pi 1.12.0 and Node 26.13.1. All 28 tests passed before and after the fast-forward. The same code passed strict TypeScript 5.9.3 checks.
+- The telemetry line reports the last successful request's input and the current model window separately. The first observation after startup or reload has no previous usage.
+- Compaction can retain a complete assistant suffix after a transcript edit without waiting for a new user message. Unsafe boundaries cancel. The journal retains user messages. The retry can see only a summary of edited instructions.
+- Reload verified in the existing TUI and restarted Hub. A fresh global Pi process using a loopback provider reported 3,471 prior input tokens including 1,459 cache reads and exposed only Bash.
+- Default skills, provider cache keys and transcript path placement stay unchanged. The separate prefix experiment remains unmerged.
 
 ## 2. Shipped Capabilities
 - **Pi extension (`packages/pi-freehand-ext`)**: Strict `bash`-only tool surface, editable transcript JSON with schema validation & cache preservation, image attachments, Unix-socket live bridge, opt-out `calltrace` black-box recorder (`SHE_PI_TRACE=0` to disable).
@@ -21,7 +21,7 @@
 - Next-generation multi-topic portable Personal Agent development (CoW `overlayfs` sub-agents, persistent PTY takeover, broker approvals, zero-dep core) lives in `../she` (`cunninglab/she`, `main`).
 
 ## 4. Operational Guardrails
-- **LIVE SERVICE**: `she-pi-hub.service` runs from the main checkout outside this worktree. Never edit runtime files casually or restart the service without verifying `npm test` and user consent.
+- **LIVE SERVICE**: `she-pi-hub.service` runs from the main checkout of this repository. Never edit runtime files casually or restart the service without verifying `npm test` and user consent.
 
 ## 5. Next Priority
 - Maintain stability while `cunninglab/she` completes Safari sanity check and macOS portability; only apply targeted bug/security fixes here.

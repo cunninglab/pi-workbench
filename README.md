@@ -24,7 +24,8 @@ Pi exposes installed skills through `/skill:<name>`. For example, invoke the pst
 
 ## Transcript edits (Pi 1.12.0)
 
-Use one writer per session. Finish the edit before Bash returns, preferably with a single rename.
+Use one live Pi owner per session. Edit its current file between requests, not during compaction,
+startup or shutdown. Finish the edit before Bash returns, preferably with a single rename.
 Pi reads the file at a request boundary. Two processes writing the same file do **not** merge.
 Edits to top-level assistant `usage` have no effect. The original Pi journal owns the receipts.
 A content edit replaces the working prefix, including responses to the old context that arrived

@@ -153,25 +153,40 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
       messages = stitch(raw, override);
       cursor = invalidOverride && override ? override : capture(raw);
-      if (!reopening) return;
+      if (!reopening || invalidOverride) return;
+
       const boundary = branch.findLast(e => e.type === "compaction" ||
         (e.type === "custom" && (e.customType === cursorType || e.customType === overrideType)));
-      if (boundary?.type !== "custom") return;
+      if (!boundary) return;
+      const disk = fs.existsSync(transcriptPath) ? diskSnapshot() : undefined;
+      if (boundary.type === "compaction") {
+        publish(ctx, cursor, disk?.generation);
+        return;
+      }
+      if (boundary.type !== "custom") return;
       const point = boundary.data as Publication;
       if (!point.written) return;
-      if (!invalidOverride && !fs.existsSync(transcriptPath)) return;
-      cursor = published = point;
+      if (!disk || (disk.digest !== point.written && disk.generation === point.consumed)) {
+        publish(ctx, cursor, disk?.generation);
+      } else {
+        cursor = published = point;
+      }
     }
 
-    function readDraft() {
-      if (!published && !invalidOverride) return;
+    function diskSnapshot() {
       const stat = fs.statSync(transcriptPath, { bigint: true });
       if (!stat.isFile()) throw new Error("Expected a transcript file");
       const text = fs.readFileSync(transcriptPath, "utf8");
       const digest = hash(text);
       const generation = hash(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${digest}`);
-      const changed = invalidOverride || (digest !== published?.written && generation !== published?.consumed);
-      return { text, generation, changed };
+      return { text, digest, generation };
+    }
+
+    function readDraft() {
+      if (!published && !invalidOverride) return;
+      const disk = diskSnapshot();
+      const changed = invalidOverride || (disk.digest !== published?.written && disk.generation !== published?.consumed);
+      return { ...disk, changed };
     }
 
     function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"]) {

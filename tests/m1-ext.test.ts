@@ -222,7 +222,7 @@ test("telemetry includes cache reads and writes in the last request and keeps ea
   assert.match(current.content, /total in\/out\/cache 30\/5\/100/);
 });
 
-test("M1.2 editable context, prompt-cache preservation, image_file loading, corruption recovery, and reopen persistence", async (t) => {
+test("M1.2 editable context, prompt-cache preservation, image_file loading and reopen persistence", async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-ctx-"));
   const transcriptPath = path.join(workDir, "transcript.json");
   const samplePng = path.join(workDir, "sample.png");
@@ -253,22 +253,10 @@ fs.writeFileSync(p, JSON.stringify(arr, null, 2));
 console.log("EDIT_DONE");
 '`;
 
-  const corruptJsonCmd = `printf '{not_json' > ${JSON.stringify(transcriptPath)} && echo CORRUPT_DONE`;
-  const unpairedCmd = `node -e '
-const fs = require("fs");
-const p = ${JSON.stringify(transcriptPath)};
-const arr = JSON.parse(fs.readFileSync(p, "utf8"));
-const bad = arr.filter(m => !(m.role === "assistant" && Array.isArray(m.content) && m.content.some(c => c.type === "toolCall")));
-fs.writeFileSync(p, JSON.stringify(bad, null, 2));
-console.log("UNPAIRED_DONE");
-'`;
-
   const mock = await startMockOpenAIServer([
     { toolCall: { id: "c1", name: "bash", arguments: { command: "python3 -c 'print(\"BULKY_OUTPUT_LINE\\n\" * 60)'" } } },
     { toolCall: { id: "c2", name: "bash", arguments: { command: "echo UNEDITED_CONTROL" } } },
     { toolCall: { id: "c3", name: "bash", arguments: { command: editAndImageCmd } } },
-    { toolCall: { id: "c4", name: "bash", arguments: { command: corruptJsonCmd } } },
-    { toolCall: { id: "c5", name: "bash", arguments: { command: unpairedCmd } } },
     { text: "Finished context edit cycle" },
   ]);
   t.after(() => mock.close());
@@ -309,7 +297,7 @@ console.log("UNPAIRED_DONE");
   await session.prompt("Start context edit verification");
 
   const reqs = mock.captured.map((c) => c.body);
-  assert.equal(reqs.length, 6);
+  assert.equal(reqs.length, 4);
 
   assert.match(JSON.stringify(reqs[0].messages.at(-1).content), /last request input unavailable/);
   assert.match(reqs[1].messages.at(-1).content,
@@ -338,10 +326,6 @@ console.log("UNPAIRED_DONE");
       m.content.some((p: any) => p.type === "image_url" && String(p.image_url?.url ?? "").startsWith("data:image/png;base64,")),
   );
   assert.equal(hasImagePartInReq3, true, "image_file inserted into transcript.json must expand to real image payload");
-
-  // Corruption and unpaired rejections produced diagnostic notes without crashing
-  assert.ok(JSON.stringify(reqs[4].messages).includes("could not be parsed"));
-  assert.ok(JSON.stringify(reqs[5].messages).includes("unpaired"));
 
   // Raw disk session retains original audit history
   const sessionFile = sm.getSessionFile()!;
@@ -506,7 +490,7 @@ test("M5 edited context survives threshold compaction, HTTP 400, retry and reope
   const edit = (text: string) => ({ toolCall: { id: text, name: "bash",
     arguments: { command: `printf '%s' '[{"role":"user","content":"${text}","timestamp":1}]' > transcript.json` } } });
   const mock = await startMockOpenAIServer([
-    {}, {}, edit("EDITED"), {}, { promptTokens: 118000 }, {}, edit("BAD_EDIT"), { reject: true }, {}, {},
+    {}, {}, edit("EDITED"), {}, { promptTokens: 118000 }, {}, edit("NEW_EDIT"), { reject: true }, {}, {},
   ]);
   t.after(() => mock.close());
   const modelRuntime = await createOfflineRuntime(mock.url);
@@ -532,20 +516,21 @@ test("M5 edited context survives threshold compaction, HTTP 400, retry and reope
   assert.match(users(5), /EDITED.*NEXT/);
   assert.doesNotMatch(users(5), /ORIGINAL/);
   await session.prompt("reject");
-  assert.match(users(7), /BAD_EDIT/);
-  assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[0].content, "EDITED");
-  assert.equal(sm.getBranch().filter((e: { customType?: string }) => e.customType === "she_pi_transcript_override").length, 1);
+  assert.match(users(7), /NEW_EDIT/);
+  assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[0].content, "NEW_EDIT");
+  assert.equal(sm.getBranch().filter((e: { customType?: string }) => e.customType === "she_pi_transcript_override").length, 2);
   await session.prompt("RETRY");
-  assert.match(users(8), /EDITED.*RETRY.*restored last good transcript/);
+  assert.match(users(8), /NEW_EDIT.*RETRY/);
+  assert.doesNotMatch(users(8), /EDITED|ORIGINAL|rejected|restored/);
   session.dispose();
   const reopened = await start(SessionManager.open(sm.getSessionFile()!, cwd));
   t.after(() => reopened.dispose());
   await reopened.prompt("REOPEN");
-  assert.match(users(9), /EDITED.*REOPEN/);
-  assert.doesNotMatch(users(9), /BAD_EDIT|ORIGINAL/);
+  assert.match(users(9), /NEW_EDIT.*REOPEN/);
+  assert.doesNotMatch(users(9), /EDITED|ORIGINAL/);
 
   await reopened.compact();
-  assert.match(users(10), /EDITED/);
+  assert.match(users(10), /NEW_EDIT/);
   assert.doesNotMatch(users(10), /ORIGINAL/);
   await reopened.prompt("AFTER_COMPACTION");
   assert.equal(users(11).match(/AFTER_COMPACTION/g)?.length, 1);
@@ -666,5 +651,74 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
     await reopened.prompt("NEW_USER");
     assertRetained(reopenIndex);
     assert.equal(wire(reopenIndex).match(/NEW_USER/g)?.length, 1);
+  });
+}
+
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
+  test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-usage-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const transcriptPath = path.join(cwd, "transcript.json");
+    const edit = {
+      metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
+      mixed: `delete rows[1].usage; rows[0].content = "NEW_PREFIX";`,
+      corrupt: `rows = null;`,
+      unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
+    }[mode];
+    const command = `node -e '
+      const fs = require("fs"), file = "transcript.json";
+      let rows = JSON.parse(fs.readFileSync(file));
+      ${edit}
+      fs.writeFileSync(file, rows ? JSON.stringify(rows) : "{broken");
+      fs.appendFileSync("effect", "x"); console.log("RESULT");'`;
+    const mock = await startMockOpenAIServer([
+      { text: "FIRST" }, { toolCall: { id: "edit", name: "bash", arguments: { command } } },
+      { text: "FINISHED" }, { text: "FOLLOWUP" },
+    ]);
+    t.after(() => mock.close());
+    const modelRuntime = await createOfflineRuntime(mock.url);
+    t.after(() => modelRuntime.dispose());
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off" });
+    const agentDir = path.join(cwd, "agent");
+    const sm: PiSessionManager = SessionManager.create(cwd, cwd);
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+      model: makeMockModel(mock.url), resourceLoader, sessionManager: sm, tools: ["bash"] });
+    t.after(() => session.dispose());
+    await session.bindExtensions({});
+    await session.prompt("OLD_PREFIX");
+    await session.prompt("edit");
+    const wire = (n: number) => JSON.stringify(mock.captured[n]?.body.messages);
+    const overrides = sm.getBranch().filter(e => e.type === "custom" && e.customType === "she_pi_transcript_override");
+    assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
+    if (mode === "corrupt" || mode === "unpaired") {
+      assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
+      assert.equal(overrides.length, 0);
+      assert.match(fs.readFileSync(transcriptPath, "utf8"), mode === "corrupt" ? /broken/ : /unknown/);
+      await assert.rejects(session.compact(), /Compaction cancelled/);
+      fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "REPAIRED", timestamp: 1 }]));
+      await session.prompt("continue");
+      assert.equal(mock.captured.length, 3);
+      assert.match(wire(2), /REPAIRED.*RESULT.*continue/);
+      assert.doesNotMatch(wire(2), /OLD_PREFIX|rejected/);
+    } else {
+      const last = session.messages.at(-1);
+      assert.equal(last.stopReason, "stop", last.errorMessage);
+      assert.equal(mock.captured.length, 3);
+      assert.equal(overrides.length, mode === "mixed" ? 1 : 0);
+      assert.doesNotMatch(JSON.stringify(overrides), /"usage":/);
+      assert.match(wire(2), /RESULT.*last request input 100 tok.*total in\/out\/cache 200\/30\/0/);
+      await session.prompt("continue");
+      for (const index of [2, 3]) {
+        assert.match(wire(index), mode === "mixed" ? /NEW_PREFIX/ : /OLD_PREFIX/);
+        assert.doesNotMatch(wire(index), /999999|rejected/);
+        if (mode === "mixed") assert.doesNotMatch(wire(index), /OLD_PREFIX/);
+      }
+      assert.deepEqual(sm.getBranch().flatMap(e => e.type === "message" && e.message.role === "assistant"
+        ? [e.message.usage.totalTokens] : []), [110, 120, 110, 110]);
+    }
+    assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
   });
 }

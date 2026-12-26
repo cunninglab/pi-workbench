@@ -160,26 +160,29 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const point = boundary.data as Publication;
       if (!point.written) return;
       if (!invalidOverride && !fs.existsSync(transcriptPath)) return;
-      cursor = point;
-      published = boundary === branch.at(-1) ? point : { ...point, consumed: undefined };
+      cursor = published = point;
     }
 
-    function changedDraft() {
+    function readDraft() {
       if (!published && !invalidOverride) return;
+      const stat = fs.statSync(transcriptPath, { bigint: true });
+      if (!stat.isFile()) throw new Error("Expected a transcript file");
       const text = fs.readFileSync(transcriptPath, "utf8");
       const digest = hash(text);
-      if (invalidOverride || (digest !== published?.written && digest !== published?.consumed)) return { text, digest };
+      const generation = hash(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${digest}`);
+      const changed = invalidOverride || (digest !== published?.written && generation !== published?.consumed);
+      return { text, generation, changed };
     }
 
-    function publish(ctx: ExtensionContext, next: Anchor, edited?: Transcript["messages"], consumed?: string) {
+    function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"]) {
       const view = edited ?? messages;
       const text = JSON.stringify(view, null, 2);
       const point: Publication = { syncedRawCount: next.syncedRawCount, fingerprint: next.fingerprint,
-        timestamp: next.timestamp, written: hash(text), consumed: consumed ?? published?.written };
+        timestamp: next.timestamp, written: hash(text), consumed };
       const temp = `${transcriptPath}.${randomUUID()}`;
       try {
         fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
-        // Persist one boundary before rename. Either file generation is safe to resume.
+        // A crash can leave the journal one rename ahead of the file.
         if (edited) {
           const draft = { ...point, messages: edited };
           pi.appendEntry(overrideType, draft);
@@ -188,10 +191,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         } else if (ctx.sessionManager.getSessionFile()) {
           pi.appendEntry(cursorType, point);
         }
-        cursor = point;
-        published = point;
+        cursor = published = point;
         fs.renameSync(temp, transcriptPath);
-        published = { ...point, consumed: undefined };
       } finally {
         fs.rmSync(temp, { force: true });
       }
@@ -205,7 +206,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     function pendingDraft() {
       if (invalidOverride) return true;
-      try { return changedDraft() !== undefined; } catch { return true; }
+      try { return readDraft()?.changed ?? false; } catch { return true; }
     }
 
     pi.on("cache_warming_decision", () => {
@@ -215,9 +216,10 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     function resync(ctx: ExtensionContext) {
       if (!active) return;
       const beforeLen = messages.length;
+      const prior = readDraft();
       reload(ctx);
       if (invalidOverride) return;
-      publish(ctx, cursor);
+      publish(ctx, cursor, prior?.generation);
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", () => {
@@ -343,14 +345,14 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!active) return;
       messages = stitch(raw, override);
       try {
-        const disk = changedDraft();
+        const disk = readDraft();
         let edited: Transcript["messages"] | undefined;
-        if (disk) {
+        if (disk?.changed) {
           const rows = parseTranscript(disk.text).concat(tail(raw, cursor));
           const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
           if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
         }
-        publish(ctx, capture(raw), edited, disk?.digest);
+        publish(ctx, capture(raw), disk?.generation, edited);
         const wire = sdkMessages(messages, loadoutChanged ? undefined : ctx.model, override);
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {

@@ -111,6 +111,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     const owner: SessionOwner = { options: registration.options, start };
     let active = false;
+    let ready = false;
     let trace: CallTrace | undefined;
     let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
     let transcriptPath: string;
@@ -158,8 +159,13 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const boundary = branch.findLast(e => e.type === "compaction" ||
         (e.type === "custom" && (e.customType === cursorType || e.customType === overrideType)));
       if (!boundary) return;
-      const disk = fs.existsSync(transcriptPath) ? diskSnapshot() : undefined;
+      const disk = fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? diskSnapshot() : undefined;
       if (boundary.type === "compaction") {
+        const prior = branch.findLast(e => e.type === "custom" && (e.customType === cursorType || e.customType === overrideType));
+        const point = prior?.type === "custom" ? prior.data as Publication : undefined;
+        if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
+          throw new Error("Draft changed across compaction. Move transcript.json aside and reload before editing the summary.");
+        }
         publish(ctx, cursor, disk?.generation);
         return;
       }
@@ -174,7 +180,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     function diskSnapshot() {
-      const stat = fs.statSync(transcriptPath, { bigint: true });
+      const stat = fs.lstatSync(transcriptPath, { bigint: true });
       if (!stat.isFile()) throw new Error("Expected a transcript file");
       const text = fs.readFileSync(transcriptPath, "utf8");
       const digest = hash(text);
@@ -190,6 +196,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"]) {
+      ready = false;
       const view = edited ?? messages;
       const text = JSON.stringify(view, null, 2);
       const point: Publication = { syncedRawCount: next.syncedRawCount, fingerprint: next.fingerprint,
@@ -208,6 +215,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }
         cursor = published = point;
         fs.renameSync(temp, transcriptPath);
+        ready = true;
       } finally {
         fs.rmSync(temp, { force: true });
       }
@@ -220,7 +228,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     function pendingDraft() {
-      if (invalidOverride) return true;
+      if (!ready || invalidOverride) return true;
       try { return readDraft()?.changed ?? false; } catch { return true; }
     }
 
@@ -230,11 +238,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     function resync(ctx: ExtensionContext) {
       if (!active) return;
+      ready = false;
       const beforeLen = messages.length;
       const prior = readDraft();
       reload(ctx);
-      if (invalidOverride) return;
-      publish(ctx, cursor, prior?.generation);
+      if (!invalidOverride) publish(ctx, cursor, prior?.generation);
+      ready = true;
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", () => {
@@ -304,6 +313,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     async function start(ctx: ExtensionContext) {
+      ready = false;
       const options = owner.options;
       telemetry = new TurnTelemetry();
       pi.setActiveTools(["bash"]);
@@ -315,6 +325,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       transcriptPath = options.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
       reload(ctx, true);
+      ready = true;
 
       bridge = undefined;
       const isolated = process.argv.includes("-p") || process.argv.includes("--print") || !sm.getSessionFile();
@@ -358,8 +369,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     pi.on("context", ({ messages: raw }, ctx) => {
       if (!active) return;
-      messages = stitch(raw, override);
       try {
+        if (!ready) throw new Error("Unresolved draft publication");
+        messages = stitch(raw, override);
         const disk = readDraft();
         let edited: Transcript["messages"] | undefined;
         if (disk?.changed) {
@@ -372,7 +384,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
         ctx.abort();
-        const note = "Local transcript error. Check transcript.json and its permissions before continuing.";
+        const note = ready ? "Local transcript error. Repair transcript.json before continuing."
+          : "Draft recovery blocked. Check transcript.json and its permissions, then /reload.";
         const length = messages.length;
         trace?.edit("rejected", length, length, note);
         bridge?.emit({ kind: "context_edited", beforeLen: length, afterLen: length, status: "rejected", note });

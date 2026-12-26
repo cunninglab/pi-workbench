@@ -917,10 +917,19 @@ test("M1 unreadable draft on reopen blocks transmission until reload", async t =
   original.dispose();
   const pruned = '[{"role":"user","content":"PRUNED","timestamp":1}]';
   fs.writeFileSync(transcriptPath, pruned);
-  fs.chmodSync(transcriptPath, 0);
+  const read = fs.readFileSync;
+  let failed = false;
+  const fault = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof read>) => {
+    if (args[0] === transcriptPath) {
+      failed = true;
+      throw new Error("Injected draft read failure");
+    }
+    return read(...args);
+  });
   const denied = await open(SessionManager.open(file, cwd));
   await denied.prompt("blocked");
-  fs.chmodSync(transcriptPath, 0o600);
+  fault.mock.restore();
+  assert.ok(failed);
   assert.equal(mock.captured.length, 1);
   assert.equal(fs.readFileSync(transcriptPath, "utf8"), pruned);
   denied.dispose();

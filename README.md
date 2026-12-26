@@ -43,6 +43,10 @@ Bash edit even if Pi stopped before reading it. If the runtime file is gone on r
 last committed view and subsequent journal entries are recoverable. Use an empty array to clear
 the draft. Do not unlink the file or share its path between sessions.
 
+If recovery is blocked, fix file permissions and use `/reload` or reopen the session. If Pi reports
+a conflict across compaction, move the unresolved draft aside first. Reapply the relevant edits
+to the recovered summary. Pi cannot reconstruct a Bash result that never reached the journal.
+
 ## Calltrace
 
 By default, calltrace stores provider requests, response metadata and context edits in

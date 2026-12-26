@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
-import { capture, stitch } from "../packages/pi-freehand-ext/src/transcript.ts";
+import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
 
 const {
@@ -203,6 +203,24 @@ test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
   await mock.close();
 });
 
+test("telemetry includes cache reads and writes in the last request and keeps earlier lines frozen", () => {
+  const telemetry = new TurnTelemetry();
+  const first = { role: "user", content: "first", timestamp: 1 } as const;
+  const next = { role: "user", content: "next", timestamp: 2 } as const;
+  const [before] = telemetry.render([first], 128000);
+  telemetry.record({
+    input: 30, cacheRead: 100, cacheWrite: 20, output: 5, totalTokens: 155,
+    cost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 },
+  });
+
+  const [earlier, current] = telemetry.render([first, next], 64000);
+  assert.deepEqual(earlier, before);
+  assert.equal(current.role, "user");
+  assert.equal(typeof current.content, "string");
+  assert.match(current.content, /last request input 150 tok \| current model window 64000 tok/);
+  assert.match(current.content, /total in\/out\/cache 30\/5\/100/);
+});
+
 test("M1.2 editable context, prompt-cache preservation, image_file loading, corruption recovery, and reopen persistence", async (t) => {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m1-ctx-"));
   const transcriptPath = path.join(workDir, "transcript.json");
@@ -292,7 +310,10 @@ console.log("UNPAIRED_DONE");
   const reqs = mock.captured.map((c) => c.body);
   assert.equal(reqs.length, 6);
 
-  assert.match(reqs[1].messages.at(-1).content, /\[turn 2 .*total in\/out\/cache 100\/20\/0/);
+  assert.match(JSON.stringify(reqs[0].messages.at(-1).content), /last request input unavailable/);
+  assert.match(reqs[1].messages.at(-1).content,
+    /\[turn 2 \| last request input 100 tok \| current model window 128000 tok \| total in\/out\/cache 100\/20\/0/);
+  assert.doesNotMatch(JSON.stringify(reqs[1].messages), /context ~| tok \/ \d+%/);
   // Cache safety when unedited: req 0 prefix identical in req 1, req 1 prefix identical in req 2
   assert.equal(
     JSON.stringify(reqs[0].messages),

@@ -36,6 +36,12 @@ turn. Repair the JSON array at the displayed `transcript.json` path (including c
 then continue the same session. Do not replay the last Bash action. A deletion here does not erase
 history, traces, or requests already sent.
 
+Starting with the first request under this version, persistent Pi sessions store a draft cursor
+and file digests in the existing journal. Reopening with an intact draft picks up a completed
+Bash edit even if Pi stopped before reading it. If the runtime file is gone on reopen, only the
+last committed view and subsequent journal entries are recoverable. Use an empty array to clear
+the draft. Do not unlink the file or share its path between sessions.
+
 ## Calltrace
 
 By default, calltrace stores provider requests, response metadata and context edits in

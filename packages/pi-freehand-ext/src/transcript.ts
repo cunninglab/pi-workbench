@@ -42,7 +42,7 @@ export function stitch(raw: AgentMessage[], override?: Transcript): ViewMessage[
   return override ? [...override.messages, ...tail(raw, override)] : raw;
 }
 
-export function draftMessage(message: ViewMessage): DraftMessage {
+function draftMessage(message: ViewMessage): DraftMessage {
   if (message.role !== "assistant") return message;
   const { usage, ...draft } = message;
   return draft;
@@ -155,20 +155,23 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.cwd()): DraftMessage[] {
+const draftRoles = new Set(["user", "assistant", "toolResult", "custom", "bashExecution", "branchSummary", "compactionSummary"]);
+
+export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, source: "disk" | "saved" = "disk"): DraftMessage[] {
   if (!Array.isArray(rawItems)) throw new Error("Transcript must be a JSON array");
   const pending = new Set<string>();
   const messages = rawItems.map((item: unknown, index) => {
-    if (!record(item) || typeof item.role !== "string" || !item.role.trim()) {
-      throw new Error(`Missing role at message ${index}`);
+    if (!record(item) || typeof item.role !== "string" || !draftRoles.has(item.role)) {
+      throw new Error(`Invalid role at message ${index}`);
     }
     if (item.role === "toolResult" &&
         (typeof item.toolCallId !== "string" || !pending.delete(item.toolCallId))) {
       throw new Error(`unpaired toolResult at message ${index}`);
     }
+    const userContent = item.role === "user" || item.role === "custom";
     if (!Array.isArray(item.content)) {
       if (item.role === "assistant" || item.role === "toolResult" ||
-          (item.role === "user" && typeof item.content !== "string")) {
+          (userContent && typeof item.content !== "string")) {
         throw new Error(`Invalid content at message ${index}`);
       }
       return item;
@@ -180,7 +183,7 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
       if (item.role === "assistant" && block.type !== "text" && block.type !== "thinking" && block.type !== "toolCall") {
         throw new Error(`Invalid assistant block at message ${index}`);
       }
-      if ((item.role === "user" || item.role === "toolResult") &&
+      if ((userContent || item.role === "toolResult") &&
           block.type !== "text" && block.type !== "image" && block.type !== "image_file") {
         throw new Error(`Invalid content block at message ${index}`);
       }
@@ -191,7 +194,10 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd = process.
           (block.type === "thinking" && typeof block.thinking !== "string")) {
         throw new Error(`Invalid text at message ${index}`);
       }
-      if (block.type === "image_file") return readImage(block.path, cwd);
+      if (block.type === "image_file") {
+        if (source === "saved") throw new Error("Saved image must already be expanded");
+        return readImage(block.path, cwd);
+      }
       if (block.type === "toolCall") {
         if (item.role !== "assistant" || typeof block.name !== "string" || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {

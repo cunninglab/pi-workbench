@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -6,7 +7,7 @@ import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
-  buildFreehandSystemPrompt, capture, draftMessage, hash, identity, parseTranscript, sameDraftJSON, sdkMessages,
+  buildFreehandSystemPrompt, capture, hash, identity, parseTranscript, sameDraftJSON, sdkMessages,
   stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
 } from "./transcript.ts";
 
@@ -20,7 +21,12 @@ export interface ShePiExtensionOptions {
 }
 
 const overrideType = "she_pi_transcript_override";
-const blockedType = "she_pi_blocked_draft";
+const cursorType = "she_pi_draft_cursor";
+
+interface Publication extends Anchor {
+  written: string;
+  consumed?: string;
+}
 
 function visible(message: ViewMessage) {
   return message.role !== "system";
@@ -108,24 +114,32 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let trace: CallTrace | undefined;
     let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
     let transcriptPath: string;
-    let lastWrittenHash: string | undefined;
+    let published: Publication | undefined;
     let override: Transcript | undefined;
     let cursor: Anchor = capture([]);
-    let blocked = false;
+    let invalidOverride = false;
     let loadoutChanged = false;
     let telemetry = new TurnTelemetry();
     let messages: ViewMessage[] = [];
     const toolOutput = new Map<string, string>();
 
     function reload(ctx: ExtensionContext, reopening = false) {
-      lastWrittenHash = undefined;
+      published = undefined;
+      invalidOverride = false;
       toolOutput.clear();
       const sm = ctx.sessionManager;
       const branch = sm.getBranch();
       const saved = branch.findLast(entry => entry.type === "compaction" ||
         (entry.type === "custom" && entry.customType === overrideType));
       override = saved?.type === "custom" ? saved.data as Transcript : undefined;
-      if (override) override = { ...override, messages: override.messages.map(draftMessage) };
+      if (override) {
+        try {
+          override = { ...override, messages: validateAndNormalizeTranscript(override.messages, ctx.cwd, "saved") };
+        } catch {
+          invalidOverride = true;
+          override = { ...override, messages: [] };
+        }
+      }
       const projection = sm.buildSessionProjection();
       loadoutChanged = projection.messages.findLast(m => m.role === "system" ||
         (m.role === "assistant" && m.stopReason !== "error" && m.stopReason !== "aborted" && m.usage?.totalTokens > 0))?.role === "system";
@@ -138,37 +152,59 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         override = { ...capture(prefix), messages: override.messages };
       }
       messages = stitch(raw, override);
-      const barrier = branch.findLast(e => e.type === "custom" && e.customType === blockedType);
-      const pending = barrier?.type === "custom" ? barrier.data as Anchor | null : null;
-      blocked = !!pending;
-      cursor = pending ?? capture(raw);
-      if (!reopening || blocked) return;
-
-      const index = projection.entries.findLastIndex(({ sourceEntry: e }) => e.type === "compaction" ||
-        (e.type === "custom" && e.customType === overrideType) ||
-        (e.type === "message" && e.message.role === "assistant"));
-      const last = projection.entries[index]?.sourceEntry;
-      if (last?.type !== "message" || last.message.role !== "assistant" ||
-          !last.message.content.some(b => b.type === "toolCall")) return;
-      // After a crash the disk may still describe the request before Bash, not its result.
-      lastWrittenHash = hash(JSON.stringify(messages, null, 2));
-      if (pendingDraft()) cursor = capture(projection.entries.slice(0, index).flatMap(e => e.messages).filter(visible));
+      cursor = invalidOverride && override ? override : capture(raw);
+      if (!reopening) return;
+      const boundary = branch.findLast(e => e.type === "compaction" ||
+        (e.type === "custom" && (e.customType === cursorType || e.customType === overrideType)));
+      if (boundary?.type !== "custom") return;
+      const point = boundary.data as Publication;
+      if (!point.written) return;
+      if (!invalidOverride && !fs.existsSync(transcriptPath)) return;
+      cursor = point;
+      published = boundary === branch.at(-1) ? point : { ...point, consumed: undefined };
     }
 
     function changedDraft() {
-      if (!blocked && !lastWrittenHash) return;
+      if (!published && !invalidOverride) return;
       const text = fs.readFileSync(transcriptPath, "utf8");
-      if (blocked || hash(text) !== lastWrittenHash) return text;
+      const digest = hash(text);
+      if (invalidOverride || (digest !== published?.written && digest !== published?.consumed)) return { text, digest };
     }
 
-    function writeTranscript() {
-      const text = JSON.stringify(messages, null, 2);
-      fs.writeFileSync(transcriptPath, text, { mode: 0o600 });
-      lastWrittenHash = hash(text);
+    function publish(ctx: ExtensionContext, next: Anchor, edited?: Transcript["messages"], consumed?: string) {
+      const view = edited ?? messages;
+      const text = JSON.stringify(view, null, 2);
+      const point: Publication = { syncedRawCount: next.syncedRawCount, fingerprint: next.fingerprint,
+        timestamp: next.timestamp, written: hash(text), consumed: consumed ?? published?.written };
+      const temp = `${transcriptPath}.${randomUUID()}`;
+      try {
+        fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
+        // Persist one boundary before rename. Either file generation is safe to resume.
+        if (edited) {
+          const draft = { ...point, messages: edited };
+          pi.appendEntry(overrideType, draft);
+          override = draft;
+          invalidOverride = false;
+        } else if (ctx.sessionManager.getSessionFile()) {
+          pi.appendEntry(cursorType, point);
+        }
+        cursor = point;
+        published = point;
+        fs.renameSync(temp, transcriptPath);
+        published = { ...point, consumed: undefined };
+      } finally {
+        fs.rmSync(temp, { force: true });
+      }
+      if (edited) {
+        const beforeLen = messages.length;
+        messages = edited;
+        trace?.edit("adopted", beforeLen, messages.length);
+        bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages });
+      }
     }
 
     function pendingDraft() {
-      if (blocked) return true;
+      if (invalidOverride) return true;
       try { return changedDraft() !== undefined; } catch { return true; }
     }
 
@@ -180,8 +216,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!active) return;
       const beforeLen = messages.length;
       reload(ctx);
-      if (blocked) return;
-      writeTranscript();
+      if (invalidOverride) return;
+      publish(ctx, cursor);
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", () => {
@@ -303,37 +339,23 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       systemPromptOptions.selectedTools = ["bash"];
     });
 
-    function commitDraft(draft: Transcript) {
-      const beforeLen = messages.length;
-      pi.appendEntry(overrideType, draft);
-      override = draft;
-      messages = draft.messages;
-      trace?.edit("adopted", beforeLen, messages.length);
-      bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages });
-    }
-
     pi.on("context", ({ messages: raw }, ctx) => {
       if (!active) return;
       messages = stitch(raw, override);
       try {
         const disk = changedDraft();
-        const next = capture(raw);
-        if (disk !== undefined) {
-          const rows = parseTranscript(disk).concat(tail(raw, cursor));
-          const edited = validateAndNormalizeTranscript(rows, ctx.cwd);
-          if (!sameDraftJSON(edited, messages)) commitDraft({ ...next, messages: edited });
+        let edited: Transcript["messages"] | undefined;
+        if (disk) {
+          const rows = parseTranscript(disk.text).concat(tail(raw, cursor));
+          const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
+          if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
         }
-        writeTranscript();
-        cursor = next;
-        if (blocked) pi.appendEntry(blockedType, null);
-        blocked = false;
+        publish(ctx, capture(raw), edited, disk?.digest);
         const wire = sdkMessages(messages, loadoutChanged ? undefined : ctx.model, override);
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
         ctx.abort();
-        const note = "Local transcript error. Repair transcript.json before continuing.";
-        if (!blocked) pi.appendEntry(blockedType, cursor);
-        blocked = true;
+        const note = "Local transcript error. Check transcript.json and its permissions before continuing.";
         const length = messages.length;
         trace?.edit("rejected", length, length, note);
         bridge?.emit({ kind: "context_edited", beforeLen: length, afterLen: length, status: "rejected", note });
@@ -422,7 +444,6 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     pi.on("agent_end", (_, ctx) => status(ctx, false));
     pi.on("session_shutdown", async (_, ctx) => {
       const sm: Manager = ctx.sessionManager;
-      if (active && !blocked && pendingDraft()) pi.appendEntry(blockedType, cursor);
       if (sm[ownerKey] === owner) delete sm[ownerKey];
       active = false;
       trace = undefined;

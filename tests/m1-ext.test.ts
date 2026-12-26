@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import net from "node:net";
@@ -654,16 +654,40 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
   });
 }
 
-for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "assistant-image"] as const) {
+async function draftSession(t: TestContext, turns: ScriptedTurn[]) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-draft-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const transcriptPath = path.join(cwd, "transcript.json");
+  const mock = await startMockOpenAIServer(turns);
+  t.after(() => mock.close());
+  const modelRuntime = await createOfflineRuntime(mock.url);
+  t.after(() => modelRuntime.dispose());
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off",
+    compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
+  const agentDir = path.join(cwd, "agent");
+  const sm: PiSessionManager = SessionManager.create(cwd, cwd);
+  async function open(manager: PiSessionManager) {
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+      model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
+    t.after(() => session.dispose());
+    await session.bindExtensions({});
+    return session;
+  }
+  return { cwd, transcriptPath, mock, sm, open };
+}
+
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "assistant-image", "bad-custom", "system"] as const) {
   test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-usage-"));
-    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-    const transcriptPath = path.join(cwd, "transcript.json");
     const edit = {
       metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
       mixed: `delete rows[1].usage; rows[0].content = "NEW_PREFIX";`,
       corrupt: `rows = null;`,
       "assistant-image": `rows[1].content = [{type: "image", mimeType: "image/png", data: "${TINY_PNG_BASE64}"}];`,
+      "bad-custom": `rows.push({role: "custom", content: null, customType: "bad-custom"});`,
+      system: `rows.push({role: "system", content: "draft-system"});`,
       "bad-text": `rows[1].content = [{type: "text", data: "bad-text"}];`,
       unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
     }[mode];
@@ -673,27 +697,10 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "ass
       ${edit}
       fs.writeFileSync(file, rows ? JSON.stringify(rows) : "{broken");
       fs.appendFileSync("effect", "x"); console.log("RESULT");'`;
-    const mock = await startMockOpenAIServer([
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [
       { text: "FIRST" }, { toolCall: { id: "edit", name: "bash", arguments: { command } } },
       { text: "FINISHED" }, { text: "FOLLOWUP" },
     ]);
-    t.after(() => mock.close());
-    const modelRuntime = await createOfflineRuntime(mock.url);
-    t.after(() => modelRuntime.dispose());
-    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, cacheWarming: "off",
-      compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
-    const agentDir = path.join(cwd, "agent");
-    const sm: PiSessionManager = SessionManager.create(cwd, cwd);
-    async function open(manager: PiSessionManager) {
-      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-        extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
-      await resourceLoader.reload();
-      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
-        model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
-      t.after(() => session.dispose());
-      await session.bindExtensions({});
-      return session;
-    }
     let session = await open(sm);
     await session.prompt("OLD_PREFIX");
     await session.prompt("edit");
@@ -703,7 +710,8 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "ass
     if (mode !== "metadata" && mode !== "mixed") {
       assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
       assert.equal(overrides.length, 0);
-      const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/, "assistant-image": /image\/png/ };
+      const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/,
+        "assistant-image": /image\/png/, "bad-custom": /bad-custom/, system: /draft-system/ };
       assert.match(fs.readFileSync(transcriptPath, "utf8"), marker[mode]);
       await assert.rejects(session.compact(), /Compaction cancelled/);
       if (mode === "unpaired") {
@@ -775,29 +783,10 @@ test("M1 changed model and system instructions need a new usage measurement", as
 });
 
 test("M1 abrupt reopen between Bash and context keeps the pending deletion and result", async t => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-crash-"));
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const transcriptPath = path.join(cwd, "transcript.json");
   const command = `printf x >> effect; printf '%s' '[{"role":"user","content":"AFTER_EDIT","timestamp":1}]' > transcript.json; printf RESULT`;
-  const mock = await startMockOpenAIServer([
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [
     { text: "FIRST" }, { toolCall: { id: "once", name: "bash", arguments: { command } } }, { text: "done" },
   ]);
-  t.after(() => mock.close());
-  const modelRuntime = await createOfflineRuntime(mock.url);
-  t.after(() => modelRuntime.dispose());
-  const agentDir = path.join(cwd, "agent");
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
-  async function open(manager: PiSessionManager) {
-    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
-    await resourceLoader.reload();
-    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
-      model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
-    t.after(() => session.dispose());
-    await session.bindExtensions({});
-    return session;
-  }
-  const sm: PiSessionManager = SessionManager.create(cwd, cwd);
   const original = await open(sm);
   await original.prompt("REMOVED_TEXT ".repeat(40));
   await original.prompt("edit now");
@@ -825,28 +814,9 @@ test("M1 abrupt reopen between Bash and context keeps the pending deletion and r
   assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
 });
 
-for (const mode of ["manual Bash", "repair checkpoint", "legacy image"] as const) {
-  test(`M1 reopen after ${mode} uses the actual disk boundary`, async t => {
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-boundary-"));
-    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-    const transcriptPath = path.join(cwd, "transcript.json");
-    const agentDir = path.join(cwd, "agent");
-    const mock = await startMockOpenAIServer([{ text: "REPLY" }]);
-    t.after(() => mock.close());
-    const modelRuntime = await createOfflineRuntime(mock.url);
-    t.after(() => modelRuntime.dispose());
-    const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
-    async function open(manager: PiSessionManager) {
-      const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-        extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
-      await resourceLoader.reload();
-      const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime, sessionManager: manager,
-        model: makeMockModel(mock.url), resourceLoader, tools: ["bash"] });
-      t.after(() => session.dispose());
-      await session.bindExtensions({});
-      return session;
-    }
-    const sm: PiSessionManager = SessionManager.create(cwd, cwd);
+for (const mode of ["manual Bash", "repair checkpoint", "before rename", "legacy image", "lost runtime file"] as const) {
+  test(`M1 reopen (${mode}) uses the actual disk boundary`, async t => {
+    const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "REPLY" }]);
     const original = await open(sm);
     await original.prompt("NO_RESTORE ".repeat(30));
     const file = sm.getSessionFile()!;
@@ -866,7 +836,9 @@ for (const mode of ["manual Bash", "repair checkpoint", "legacy image"] as const
       const rows = fs.readFileSync(file, "utf8").trim().split("\n");
       const save = rows.findLastIndex(line => JSON.parse(line).customType === "she_pi_transcript_override");
       assert.ok(save > 0);
-      fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
+      if (mode === "lost runtime file") fs.unlinkSync(transcriptPath);
+      else fs.writeFileSync(file, rows.slice(0, save + 1).join("\n") + "\n");
+      if (mode === "before rename") fs.writeFileSync(transcriptPath, JSON.stringify(draft));
     }
     original.dispose();
     const reopened = await open(SessionManager.open(file, cwd));
@@ -884,7 +856,7 @@ for (const mode of ["manual Bash", "repair checkpoint", "legacy image"] as const
     assert.doesNotMatch(wire, /NO_RESTORE/);
     assert.match(wire, /PERMITTED.*RESUME/);
     if (mode === "manual Bash") assert.match(wire, /REPLY.*BASH_DONE/);
-    if (mode === "repair checkpoint") {
+    if (mode === "repair checkpoint" || mode === "before rename" || mode === "lost runtime file") {
       assert.equal(wire.match(/BEFORE_REPAIR/g)?.length, 1);
       assert.equal(wire.match(/REPAIRED_ONCE/g)?.length, 1);
     }

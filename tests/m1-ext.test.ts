@@ -560,8 +560,11 @@ test("M5 a moved or missing raw anchor never consumes a new prompt at the same a
   assert.deepEqual(stitch([old, next], override), [edited, next]);
 });
 
-for (const mode of ["manual", "overflow"] as const) {
-  test(`M5 ${mode} compaction resumes an edited context without a new user message`, async t => {
+for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const) {
+  const expectation = mode === "manual" || mode === "overflow"
+    ? "resumes an edited context without a new user message"
+    : "declines edited compaction with an unsafe suffix";
+  test(`M5 ${mode} ${expectation}`, async t => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-resume-"));
     t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
     const transcriptPath = path.join(cwd, "transcript.json");
@@ -569,10 +572,10 @@ for (const mode of ["manual", "overflow"] as const) {
     const mock = await startMockOpenAIServer([
       { text: "OLD_REPLY" },
       bash("write-edit", `printf '%s' '[{"role":"user","content":"EDITED_HISTORY","timestamp":1}]' > transcript.json`),
-      mode === "overflow"
+      mode === "overflow" || mode === "unpaired"
         ? bash("once", "printf x >> receipt; printf EFFECT_RESULT")
         : { text: "RECENT_REPLY" },
-      ...(mode === "overflow" ? [{ overflow: true }] : []),
+      ...(mode === "overflow" ? [{ overflow: true }] : mode === "unpaired" ? [{ text: "RECENT_REPLY" }] : []),
       { text: "CHECKPOINT" },
       ...(mode === "overflow" ? [{ text: "RETRY_REPLY" }] : []),
       { text: "REOPEN_REPLY" },
@@ -607,6 +610,26 @@ for (const mode of ["manual", "overflow"] as const) {
     assert.ok(overrideIndex >= 0);
     assert.ok(!sm.getBranch().slice(overrideIndex + 1).some(e => e.type === "message" && e.message.role === "user"));
 
+    if (mode === "unpaired" || mode === "missing-anchor") {
+      const entries = sm.getBranch();
+      const anchor = entries.slice(0, overrideIndex).findLast(e => e.type === "message");
+      const result = entries.findLast(e => e.type === "message" && e.message.role === "toolResult");
+      const lastReply = entries.findLast(e => e.type === "message" && e.message.role === "assistant");
+      assert.ok(anchor && result && lastReply);
+      if (mode === "unpaired") {
+        sm.appendContextEdit(result.id, null);
+        sm.appendContextEdit(lastReply.id, null);
+      } else {
+        sm.appendContextEdit(anchor.id, null);
+      }
+      const beforeCompaction = mock.captured.length;
+      await assert.rejects(session.compact(), /Compaction cancelled/);
+      assert.equal(mock.captured.length, beforeCompaction);
+      assert.ok(!sm.getBranch().some(e => e.type === "compaction"));
+      assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[0].content, "EDITED_HISTORY");
+      return;
+    }
+
     if (mode === "manual") await session.compact();
     assert.equal(mock.captured.length, mode === "overflow" ? 6 : 4);
     assert.match(wire(summaryIndex), /EDITED_HISTORY/);
@@ -632,7 +655,9 @@ for (const mode of ["manual", "overflow"] as const) {
     }
     if (mode === "overflow") {
       assertRetained(5);
-      assert.equal(session.messages.at(-1)?.stopReason, "stop");
+      const last = session.messages.at(-1);
+      assert.equal(last?.role, "assistant");
+      assert.equal(last.stopReason, "stop");
     }
 
     session.dispose();

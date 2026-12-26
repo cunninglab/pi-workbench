@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionFactory, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
@@ -23,6 +23,56 @@ const overrideType = "she_pi_transcript_override";
 
 function visible(message: AgentMessage) {
   return message.role !== "system";
+}
+
+function completeAssistantSuffix(messages: AgentMessage[], willRetry: boolean) {
+  if (willRetry && messages.at(-1)?.role !== "toolResult") return false;
+  const pending = new Map<string, string>();
+  const seen = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant") {
+      if (pending.size || message.stopReason === "error" || message.stopReason === "aborted") return false;
+      for (const block of message.content) {
+        if (block.type !== "toolCall") continue;
+        if (seen.has(block.id)) return false;
+        seen.add(block.id);
+        pending.set(block.id, block.name);
+      }
+    } else if (message.role === "toolResult") {
+      if (pending.get(message.toolCallId) !== message.toolName) return false;
+      pending.delete(message.toolCallId);
+    } else {
+      return false;
+    }
+  }
+  return pending.size === 0;
+}
+
+function sameTurnCut(projection: SessionProjection, branch: SessionEntry[], override: Transcript, nativeId: string, willRetry: boolean) {
+  const saved = branch.findLast(entry => entry.type === "custom" && entry.customType === overrideType);
+  const savedIndex = projection.entries.findIndex(e => e.sourceEntry.id === saved?.id);
+  if (savedIndex < 0 || !override.fingerprint) return;
+  const before = projection.entries.slice(0, savedIndex).flatMap(e => e.messages).filter(visible);
+  const anchor = before.at(-1);
+  if (!anchor || before.length !== override.syncedRawCount || identity(anchor) !== override.fingerprint) return;
+
+  const after = projection.entries.slice(savedIndex + 1);
+  const native = after.findIndex(e => e.sourceEntry.id === nativeId);
+  const lastAssistant = after.findLastIndex(e => e.messages.some(m => m.role === "assistant"));
+  for (const index of new Set([native, lastAssistant])) {
+    if (after[index]?.messages[0]?.role !== "assistant") continue;
+    const kept = after.slice(index);
+    const entries = branch.slice(branch.findIndex(e => e.id === kept[0].sourceEntry.id));
+    if (entries.length !== kept.length || entries.some((e, i) => e.id !== kept[i].sourceEntry.id)) continue;
+    const omittedIds = new Set(entries.filter(e => e.type === "context_edit" && e.replacement === null).map(e => e.targetId));
+    if (kept.some(({ sourceEntry: entry, messages }) => entry.type === "message" && visible(entry.message) &&
+      (messages.length ? messages[0] !== entry.message : !omittedIds.has(entry.id)))) continue;
+    if (!completeAssistantSuffix(kept.flatMap(e => e.messages).filter(visible), willRetry)) continue;
+    return {
+      id: kept[0].sourceEntry.id,
+      cut: after.slice(0, index).flatMap(e => e.messages).filter(visible).length,
+    };
+  }
 }
 
 const ownerChannel = "she-pi.freehand-ext.session-owner";
@@ -126,9 +176,11 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_tree", (_, ctx) => resync(ctx));
-    pi.on("session_before_compact", ({ reason, preparation, branchEntries }, ctx) => {
+    pi.on("session_before_compact", ({ reason, preparation, branchEntries, willRetry }, ctx) => {
       if (!active || !override) return;
-      const raw = ctx.sessionManager.buildSessionProjection().messages.filter(visible);
+      if (editPending) return { cancel: true };
+      const projection = ctx.sessionManager.buildSessionProjection();
+      const raw = projection.messages.filter(visible);
       const effective = stitch(raw, override);
       const tokens = Math.ceil(JSON.stringify(effective).length / 4);
       if (reason === "threshold" && tokens < (ctx.model?.contextWindow ?? 0) - preparation.settings.reserveTokens) {
@@ -140,9 +192,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const cut = suffix.findLastIndex(m => m.role === "user");
       const first = suffix[cut];
       const kept = first && branchEntries.findLast(e => e.type === "message" && identity(e.message) === identity(first));
-      if (!kept || editPending) return { cancel: true };
-      preparation.firstKeptEntryId = kept.id;
-      preparation.messagesToSummarize = override.messages.concat(suffix.slice(0, cut));
+      const boundary = cut < 0
+        ? sameTurnCut(projection, branchEntries, override, preparation.firstKeptEntryId, willRetry)
+        : kept && { id: kept.id, cut };
+      if (!boundary) return { cancel: true };
+      preparation.firstKeptEntryId = boundary.id;
+      preparation.messagesToSummarize = override.messages.concat(suffix.slice(0, boundary.cut));
       preparation.tokensBefore = tokens;
       preparation.previousSummary = undefined;
       preparation.turnPrefixMessages = [];

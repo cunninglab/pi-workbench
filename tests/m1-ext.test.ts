@@ -908,3 +908,65 @@ for (const cut of ["pre-cursor", "post-cursor", "no edit"]) {
     if (cut !== "no edit") assert.match(wire, /NEW_EDIT.*ONLY_SUMMARY/);
   });
 }
+
+test("M1 unreadable draft on reopen blocks transmission until reload", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t, [{ text: "REPLY" }]);
+  const original = await open(sm);
+  await original.prompt("MUST_REMOVE");
+  const file = sm.getSessionFile()!;
+  original.dispose();
+  const pruned = '[{"role":"user","content":"PRUNED","timestamp":1}]';
+  fs.writeFileSync(transcriptPath, pruned);
+  fs.chmodSync(transcriptPath, 0);
+  const denied = await open(SessionManager.open(file, cwd));
+  await denied.prompt("blocked");
+  fs.chmodSync(transcriptPath, 0o600);
+  assert.equal(mock.captured.length, 1);
+  assert.equal(fs.readFileSync(transcriptPath, "utf8"), pruned);
+  denied.dispose();
+  const recovered = await open(SessionManager.open(file, cwd));
+  await recovered.prompt("RESUME");
+  assert.equal(mock.captured.length, 2);
+  assert.doesNotMatch(JSON.stringify(mock.captured[1]!.body.messages), /MUST_REMOVE/);
+  assert.match(JSON.stringify(mock.captured[1]!.body.messages), /PRUNED.*RESUME/);
+});
+
+test("M1 failed summary publication preserves the file and blocks stale prompts", async t => {
+  const { cwd, transcriptPath, mock, sm, open } = await draftSession(t,
+    [{ text: "FIRST" }, { text: "SECOND" }, { text: "ONLY_SUMMARY" }, { text: "DONE" }]);
+  const session = await open(sm);
+  await session.prompt("COMPACT_AWAY ".repeat(100));
+  await session.prompt("KEEP ".repeat(100));
+  const write = fs.writeFileSync;
+  let failed = false;
+  const fault = t.mock.method(fs, "writeFileSync", (...args: Parameters<typeof write>) => {
+    if (String(args[0]).startsWith(`${transcriptPath}.`)) {
+      failed = true;
+      throw new Error("Injected failure writing the summary draft");
+    }
+    write(...args);
+  });
+  await session.compact();
+  fault.mock.restore();
+  assert.ok(failed);
+  assert.ok(sm.getBranch().some(e => e.type === "compaction"));
+  const unsynced = '[{"role":"user","content":"MUST_NOT_OVERWRITE","timestamp":1}]';
+  fs.writeFileSync(transcriptPath, unsynced);
+  await session.prompt("BLOCKED");
+  assert.equal(mock.captured.length, 3);
+  assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+  const file = sm.getSessionFile()!;
+  session.dispose();
+  const conflict = await open(SessionManager.open(file, cwd));
+  await conflict.prompt("STILL_BLOCKED");
+  assert.equal(mock.captured.length, 3);
+  assert.equal(fs.readFileSync(transcriptPath, "utf8"), unsynced);
+  conflict.dispose();
+  fs.renameSync(transcriptPath, transcriptPath + ".saved");
+  const recovered = await open(SessionManager.open(file, cwd));
+  await recovered.prompt("RESUME");
+  assert.equal(mock.captured.length, 4);
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /ONLY_SUMMARY.*RESUME/);
+  assert.doesNotMatch(wire, /COMPACT_AWAY/);
+});

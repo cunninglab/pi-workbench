@@ -55,6 +55,7 @@ export function parseTranscript(text: string): unknown[] {
 export class TurnTelemetry {
   private readonly started = Date.now();
   private turns = 0;
+  private lastInput?: number;
   private input = 0;
   private output = 0;
   private cache = 0;
@@ -63,6 +64,7 @@ export class TurnTelemetry {
 
   record(usage: Usage) {
     this.turns++;
+    this.lastInput = usage.input + usage.cacheRead + usage.cacheWrite;
     this.input += usage.input;
     this.output += usage.output;
     this.cache += usage.cacheRead;
@@ -75,11 +77,10 @@ export class TurnTelemetry {
     if (last && (last.role === "user" || last.role === "toolResult")) {
       const key = identity(last);
       if (!this.lines.has(key)) {
-        const chars = JSON.stringify(messages).length;
-        const tokens = Math.ceil(chars / 4);
-        const percent = contextWindow ? Math.round(100 * tokens / contextWindow) + "%" : "?";
+        const previousInput = this.lastInput === undefined ? "unavailable" : `${this.lastInput} tok`;
+        const window = contextWindow ? `${contextWindow} tok` : "unavailable";
         const elapsed = Math.floor((Date.now() - this.started) / 1000);
-        this.lines.set(key, `[turn ${this.turns + 1} | context ~${chars} chars (~${tokens} tok / ${percent})` +
+        this.lines.set(key, `[turn ${this.turns + 1} | last request input ${previousInput} | current model window ${window}` +
           ` | total in/out/cache ${this.input}/${this.output}/${this.cache} $${this.cost.toFixed(4)} | elapsed ${elapsed}s]`);
       }
     }
@@ -170,5 +171,5 @@ Tool: bash.
 
 Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep tool calls paired with their results. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
 
-After each turn the framework appends one line with the turn number, the current context size, tokens and cost so far, and elapsed time. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
+The framework appends a line with the turn number, the last successful request's reported input tokens, the current model window, cumulative usage and cost, and elapsed time. Last request input excludes changes and new content for the upcoming request. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
 }

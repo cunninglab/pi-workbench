@@ -33,6 +33,11 @@ function publicationEntry(e: SessionEntry) {
   return e.type === "custom" && (e.customType === cursorType || e.customType === overrideType);
 }
 
+function savedDraft(branch: SessionEntry[]) {
+  return branch.findLast(entry => entry.type === "compaction" ||
+    (entry.type === "custom" && entry.customType === overrideType));
+}
+
 function visible(message: ViewMessage) {
   return message.role !== "system";
 }
@@ -135,8 +140,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       toolOutput.clear();
       const sm = ctx.sessionManager;
       const branch = sm.getBranch();
-      const saved = branch.findLast(entry => entry.type === "compaction" ||
-        (entry.type === "custom" && entry.customType === overrideType));
+      const saved = savedDraft(branch);
       override = saved?.type === "custom" ? saved.data as Transcript : undefined;
       if (override) {
         try {
@@ -169,6 +173,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const local = branch.findLastIndex(publicationEntry);
       const reset = entry?.id !== branch[local]?.id ||
         branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary") > local;
+      if (invalidOverride && reset) throw new Error("Invalid saved draft on another branch");
       if (!reset && !point?.written) return;
       const receipt = history[edit + 1];
       const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
@@ -178,7 +183,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         cursor = published = point;
         return;
       }
-      if (invalidOverride) throw new Error("Invalid saved draft on another branch");
+      if (invalidOverride) throw new Error("Invalid saved draft and missing publication");
       if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
         throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }
@@ -249,13 +254,22 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const beforeLen = messages.length;
       const prior = readDraft();
       reload(ctx);
-      if (!invalidOverride) publish(ctx, cursor, prior?.generation);
-      ready = true;
+      if (invalidOverride) throw new Error("Cannot publish invalid branch draft");
+      publish(ctx, cursor, prior?.generation);
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", ({ preparation }, ctx) => {
       if (!active) return;
       if (pendingDraft()) return { cancel: true };
+      const target = savedDraft(ctx.sessionManager.getBranch(preparation.targetId));
+      if (target?.type === "custom") {
+        try {
+          validateAndNormalizeTranscript((target.data as Transcript).messages, ctx.cwd, "saved");
+        } catch {
+          ctx.ui.notify("Cannot switch to a branch with an invalid draft.", "warning");
+          return { cancel: true };
+        }
+      }
       if (preparation.userWantsSummary && ctx.sessionManager.getBranch().some(e =>
         e.type === "custom" && e.customType === overrideType)) {
         ctx.ui.notify("Tree summaries read raw history. Navigate without a summary after editing a draft.", "warning");

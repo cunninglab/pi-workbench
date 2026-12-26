@@ -42,26 +42,30 @@ export function tail(raw: AgentMessage[], anchor: Anchor) {
 // tail needs the same pairing before draft validation, without claiming Bash failed.
 export function recoveredTail(rows: AgentMessage[]): AgentMessage[] {
   const result: AgentMessage[] = [];
-  const pending = new Map<string, string>();
+  const pending = new Map<string, { name: string; timestamp: number }>();
+  function finishCalls() {
+    for (const [toolCallId, { name, timestamp }] of pending) {
+      result.push({ role: "toolResult", toolCallId, toolName: name, isError: true, timestamp,
+        content: [{ type: "text", text: "Runtime: no result recorded; outcome unknown. Verify before retrying." }] });
+    }
+    pending.clear();
+  }
   for (const row of rows) {
     if (row.role === "toolResult") pending.delete(row.toolCallId);
-    else if (pending.size) {
-      for (const [toolCallId, toolName] of pending) {
-        result.push({ role: "toolResult", toolCallId, toolName, isError: true, timestamp: row.timestamp,
-          content: [{ type: "text", text: "Runtime: no result recorded; outcome unknown. Verify before retrying." }] });
-      }
-      pending.clear();
-    }
+    else if (pending.size) finishCalls();
     result.push(row);
-    if (row.role === "assistant") {
-      for (const block of row.content) if (block.type === "toolCall") pending.set(block.id, block.name);
+    if (row.role === "assistant" && row.stopReason !== "error" && row.stopReason !== "aborted") {
+      for (const block of row.content) {
+        if (block.type === "toolCall") pending.set(block.id, { name: block.name, timestamp: row.timestamp });
+      }
     }
   }
+  if (pending.size) finishCalls();
   return result;
 }
 
 export function stitch(raw: AgentMessage[], override?: Transcript): ViewMessage[] {
-  return override ? [...override.messages, ...tail(raw, override)] : raw;
+  return override ? [...override.messages, ...recoveredTail(tail(raw, override))] : recoveredTail(raw);
 }
 
 function draftMessage(message: ViewMessage): DraftMessage {
@@ -181,13 +185,14 @@ const draftRoles = new Set(["user", "assistant", "toolResult", "custom", "bashEx
 
 export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, source: "disk" | "saved" = "disk"): DraftMessage[] {
   if (!Array.isArray(rawItems)) throw new Error("Transcript must be a JSON array");
-  const pending = new Set<string>();
+  const pending = new Map<string, string>();
   const messages = rawItems.map((item: unknown, index) => {
     if (!record(item) || typeof item.role !== "string" || !draftRoles.has(item.role)) {
       throw new Error(`Invalid role at message ${index}`);
     }
-    if (item.role === "toolResult" &&
-        (typeof item.toolCallId !== "string" || !pending.delete(item.toolCallId))) {
+    if (pending.size && item.role !== "toolResult") throw new Error(`Interrupted tool sequence at message ${index}`);
+    if (item.role === "toolResult" && (typeof item.toolCallId !== "string" ||
+        pending.get(item.toolCallId) !== item.toolName || !pending.delete(item.toolCallId))) {
       throw new Error(`unpaired toolResult at message ${index}`);
     }
     const userContent = item.role === "user" || item.role === "custom";
@@ -221,11 +226,12 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
         return readImage(block.path, cwd);
       }
       if (block.type === "toolCall") {
-        if (item.role !== "assistant" || typeof block.name !== "string" || typeof block.id !== "string" ||
+        if (item.role !== "assistant" || item.stopReason === "error" || item.stopReason === "aborted" ||
+            typeof block.name !== "string" || !block.name || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {
           throw new Error(`unpaired or duplicate toolCall at message ${index}`);
         }
-        pending.add(block.id);
+        pending.set(block.id, block.name);
       }
       return block;
     });
@@ -235,7 +241,7 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
     }
     return { ...item, content };
   });
-  if (pending.size) throw new Error(`unpaired toolCall: ${[...pending].join(", ")}`);
+  if (pending.size) throw new Error(`unpaired toolCall: ${[...pending.keys()].join(", ")}`);
   return messages as DraftMessage[];
 }
 

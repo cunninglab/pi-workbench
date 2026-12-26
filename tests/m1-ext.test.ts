@@ -654,7 +654,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
   });
 }
 
-for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text"] as const) {
   test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-usage-"));
     t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -663,6 +663,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
       metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
       mixed: `delete rows[1].usage; rows[0].content = "NEW_PREFIX";`,
       corrupt: `rows = null;`,
+      "bad-text": `rows[1].content = [{type: "text", data: "bad-text"}];`,
       unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
     }[mode];
     const command = `node -e '
@@ -698,10 +699,10 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired"] as const) {
     const wire = (n: number) => JSON.stringify(mock.captured[n]?.body.messages);
     const overrides = sm.getBranch().filter(e => e.type === "custom" && e.customType === "she_pi_transcript_override");
     assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
-    if (mode === "corrupt" || mode === "unpaired") {
+    if (mode === "corrupt" || mode === "unpaired" || mode === "bad-text") {
       assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
       assert.equal(overrides.length, 0);
-      assert.match(fs.readFileSync(transcriptPath, "utf8"), mode === "corrupt" ? /broken/ : /unknown/);
+      assert.match(fs.readFileSync(transcriptPath, "utf8"), mode === "corrupt" ? /broken/ : mode === "unpaired" ? /unknown/ : /bad-text/);
       await assert.rejects(session.compact(), /Compaction cancelled/);
       if (mode === "unpaired") {
         session.dispose();

@@ -56,3 +56,17 @@ test("Bridge disconnects a peer that sends an oversized unterminated command", {
   socket.write("x".repeat(33 * 1024 * 1024));
   await closed;
 });
+
+test("Closing a bridge leaves a successor's socket reachable", { timeout: 3000 }, async t => {
+  const { bridge, socketPath } = await fixture(t);
+  const closing = bridge.close();
+  const successor = net.createServer(client => client.end("successor"));
+  successor.listen(socketPath);
+  await once(successor, "listening");
+  t.after(() => successor.close());
+  await closing;
+  const client = net.createConnection(socketPath);
+  t.after(() => client.destroy());
+  const [data] = await once(client, "data");
+  assert.equal(String(data), "successor");
+});

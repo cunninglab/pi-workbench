@@ -3,7 +3,9 @@
 - This is a candidate, not the live `she-pi` checkout. Do not merge the directory moves until both live entry points are independent of the old paths.
 - This tree owns Freehand, the licensed Sidechat snapshot and Session Hub with Web. Keep the original session paths, event names and repair markers.
 
-## Freehand · 058bb35
+- Build a read-only candidate with `npm run -s release -- build STORE SDK_ENTRY`. Verify its lock before selecting the packages. The Hub now skips terminal extensions.
+
+## Previous installation · Freehand 058bb35
 
 - Global Pi 1.12.0 on Node 26.13.1 loads Freehand from the local main checkout. A fresh Pi process read all five extension files during the Freehand upgrade. That upgrade left the Hub, existing terminals and settings unchanged. Older processes may still have the previous version.
 - Start a new Pi or use the built-in `/reload` while idle with an empty editor. Wait for the new session indicator after `/new`. Resend input explicitly rejected during the switch.

@@ -16,7 +16,8 @@ import threading
 import time
 
 cli = Path(sys.argv[1]).resolve(strict=True)
-extension = Path(__file__).resolve().parents[1] / "extensions/freehand/src/index.ts"
+release = json.loads(Path(sys.argv[2]).read_text()) if len(sys.argv) > 2 else None
+extension = Path(release["packages"][0] if release else Path(__file__).resolve().parents[1]) / "extensions/freehand/src/index.ts"
 requests = []
 
 
@@ -45,9 +46,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
 
 def exercise(root, server):
     agent = root / "agent"
-    auto = agent / "extensions/freehand"
-    auto.mkdir(parents=True)
-    (auto / "index.ts").symlink_to(extension)
+    agent.mkdir()
+    config = {"packages": release["packages"][:1]} if release else {"extensions": [str(extension)]}
+    (agent / "settings.json").write_text(json.dumps(config))
     (agent / "models.json").write_text(json.dumps({"providers": {"loopback": {
         "baseUrl": f"http://127.0.0.1:{server.server_port}/v1", "api": "openai-completions",
         "apiKey": "offline-test", "models": [{"id": "demo"}]}}}))

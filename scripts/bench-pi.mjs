@@ -80,6 +80,7 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
     ...(values.profiles && repetition === 0 ? ["--cpu-prof", `--cpu-prof-dir=${out}`, `--cpu-prof-name=${tag}.cpuprofile`] : []),
     fileURLToPath(new URL("bench-worker.mjs", import.meta.url)), JSON.stringify(config),
   ];
+  const loadBefore = os.loadavg();
   const start = performance.now();
   const child = spawn(process.execPath, args, { cwd: dir, env: {
     PATH: process.env.PATH, HOME: dir, TMPDIR: dir, XDG_CONFIG_HOME: dir, XDG_RUNTIME_DIR: dir,
@@ -94,6 +95,7 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
     child.on("close", (...exit) => resolve(exit));
   }).finally(() => clearTimeout(timeout));
   const elapsed = performance.now() - start;
+  const loadAfter = os.loadavg();
   const all = plan.bodies;
   const saveBodies = () => fs.writeFileSync(path.join(out, tag + ".json.gz"), gzipSync(JSON.stringify(all)));
   try {
@@ -127,11 +129,11 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
       .replaceAll(dir, "<bench-root>").replace(/elapsed \d+s/g, "elapsed <time>"));
     const transcriptBytes = fs.statSync(path.join(dir, "transcript.json"), { throwIfNoEntry: false })?.size ?? 0;
     if (values.bodies && repetition === 0) saveBodies();
-    return { tag, scenario, variant, repetition, elapsed, firstRequestMs: all[0].at - start,
+    return { tag, scenario, variant, repetition, elapsed, loadBefore, loadAfter, firstRequestMs: all[0].at - start,
       finalRequestBytes: all.at(-1).bytes, transcriptBytes, messageDigest: sha(normalized), wireDigest, ...metrics };
   } catch (err) {
     if (values.bodies) saveBodies();
-    return { tag, scenario, variant, repetition, elapsed, code, signal, stderr, stdout, error: String(err), requests: all.length };
+    return { tag, scenario, variant, repetition, elapsed, loadBefore, loadAfter, code, signal, stderr, stdout, error: String(err), requests: all.length };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

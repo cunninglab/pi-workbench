@@ -49,3 +49,13 @@ export function filterDeclarations(payload: unknown, accept: (name: unknown) => 
   }
   return Object.keys(patch).length ? { ...body, ...patch } : payload;
 }
+
+// Pi's Anthropic OAuth adapter title-cases the Claude Code tool names and
+// converts them back on receipt. Preserve exactly one spelling per request.
+export function bashOnly(payload: unknown, api: string | undefined) {
+  const body = payload as { betas?: unknown; tools?: unknown } | undefined;
+  const titleCase = api === "anthropic-messages" && Array.isArray(body?.betas)
+    && body.betas.some(b => typeof b === "string" && b.startsWith("oauth-"))
+    && Array.isArray(body.tools) && body.tools.some(t => t?.name === "Bash");
+  return filterDeclarations(payload, name => name === (titleCase ? "Bash" : "bash"));
+}

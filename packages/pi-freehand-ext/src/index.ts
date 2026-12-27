@@ -4,7 +4,7 @@ import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ExtensionFactory, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
-import { filterDeclarations } from "./provider.ts";
+import { bashOnly } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
@@ -463,9 +463,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
     });
 
-    pi.on("before_provider_request", ({ payload }) => {
+    pi.on("before_provider_request", ({ payload }, ctx) => {
       if (!owner) return;
-      const outgoing = filterDeclarations(payload, name => name === "bash");
+      const outgoing = bashOnly(payload, ctx?.model?.api);
       trace?.request(outgoing);
       if (outgoing !== payload) return outgoing;
     });

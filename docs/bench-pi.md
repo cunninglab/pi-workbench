@@ -51,3 +51,30 @@ The native workload has no editable draft, so the runner skips its edit scenario
 The baseline profile on Pi 1.12.0 and Node 26.13.1 recorded about 87 ms attributed to Freehand frames across twelve warm/cold requests in the large workload. Hash update accounted for 34.5 ms, the publication frame for 17.7 ms, and the write buffer for 13.6 ms. Pi and the extension both serialize the large conversation. The extension also reads and hashes the draft, serializes and hashes its replacement, and uses an atomic rename with journal records. Pi's context runner makes a fresh structured clone before invoking extensions, so the identity of an old message object cannot serve as a cross-request cache key.
 
 Reading the draft only when filesystem metadata changes can lose valid edits. On this host, a same-size rewrite preserved device, inode, mode, size, mtimeNs and ctimeNs in 9,964 of 10,000 trials. An ext4 run reproduced it in 9,550 of 10,000 trials. Both runs produced a collision on trial one. The test repeatedly opens and rewrites ordinary files. It forces no timestamp and needs no concurrent writer. Exercise the same proposed shortcut on another filesystem by passing its temporary directory to `bench-stat.mjs`. A local run with zero observed collisions cannot guarantee metadata uniqueness.
+
+## Measured results on Pi 1.12.0
+
+The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. The candidate was `6ac06f0`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed the request checks.
+
+| Workload | Warm median native, baseline, candidate (ms) | Baseline p95 / p99 (ms) | Candidate p95 / p99 (ms) | Warm median CPU baseline, candidate (ms) |
+| --- | --- | --- | --- | --- |
+| short | 4.59 / 5.41 / 5.17 | 24.22 / 26.81 | 18.45 / 25.35 | 13.69 / 12.32 |
+| long | 16.09 / 17.78 / 15.66 | 45.60 / 48.19 | 41.38 / 52.60 | 30.19 / 26.61 |
+| large | 15.15 / 25.21 / 22.98 | 42.57 / 55.11 | 41.03 / 63.30 | 29.04 / 24.40 |
+| tools | 41.37 / 48.97 / 50.08 | 58.22 / 70.37 | 67.73 / 76.07 | 50.28 / 52.13 |
+| tool-output | 56.55 / 72.62 / 77.07 | 110.65 / 161.95 | 126.14 / 183.35 | 64.30 / 67.72 |
+| image | 50.33 / 51.32 / 45.70 | 69.98 / 72.89 | 90.63 / 96.89 | 71.27 / 62.75 |
+| edits | — / 5.71 / 5.54 | 21.10 / 23.07 | 20.44 / 22.17 | 11.62 / 12.37 |
+| trace | 5.26 / 5.90 / 5.91 | 16.14 / 26.74 | 20.47 / 23.41 | 13.28 / 14.29 |
+
+Median cold time to first request on the short workload was 1,005 ms native, 1,098 ms baseline and 1,074 ms candidate. Median idle reload was 1.28, 1.89 and 2.04 ms respectively. On the large workload, median peak RSS was 220, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. The reduction in hashing and decoding work improves CPU time in the large workload. Bash-heavy medians and several p99s increased in this sample. The data supports a narrower improvement in several common histories and leaves Bash throughput and tail latency as open performance questions.
+
+Both extension versions sent the same request after normalizing the synthetic path and elapsed seconds. On the short workload they sent 5,244 bytes on the final request versus 3,928 bytes from native Pi. This difference includes the Freehand prompt and turn telemetry. The mock provider supplies fixed token usage, so the comparison establishes the wire cost in bytes and prefix stability.
+
+The exact invocation, per-process metrics, compressed requests and environment fingerprints are under `../harness-research/.audit/freehand26/bench/6ac06f0-measured/`. The recorded p0 and p100 bound the observed variation.
+
+### Separate CPU profiles and memory series
+
+The independent ext4 profile run measured twelve turns in each of the long and large workloads. Freehand accounted for 105.84 ms of sampled stack time for the large baseline and 75.12 ms for the large candidate. The long workload was 73.95 ms and 51.27 ms respectively. The large profile no longer shows UTF-8 decoding in the unchanged draft read path. The candidate probes only known telemetry timestamps before hashing message content. Publication remains the largest sampled caller. These are sampled stack times from one process per variant. Wall-clock comparisons use the unprofiled run above. Profiles are under `../harness-research/.audit/freehand26/bench/6ac06f0-profile/`.
+
+The separate 220-turn short-workload run used one persistent Pi process per variant. Each provider request matched after normalizing extension metadata. Median warm latency at turns 11–40 was 3.22 / 4.29 / 4.39 ms for native / baseline / candidate. It was 5.16 / 12.03 / 8.61 ms at turns 191–220. Peak RSS was 201.84 / 269.31 / 265.87 MiB. Median observed heap usage in the final 30 turns was 75.37 / 93.79 / 92.89 MiB. GC observer totals were 59.08 / 76.54 / 65.62 ms. The working history grew at every turn. These samples cannot establish memory retention under a fixed-size steady workload. Per-turn measurements are under `../harness-research/.audit/freehand26/bench/6ac06f0-growth/`.

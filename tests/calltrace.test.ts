@@ -352,3 +352,36 @@ test("CT.7 request summaries show Google and Bedrock function names", t => {
   const rows = fs.readFileSync(path.join(traceDir, "tools/requests.jsonl"), "utf8").trim().split("\n");
   assert.deepEqual(rows.map(line => JSON.parse(line).tools), [["bash"], ["bash"]]);
 });
+
+test("Calltrace never appends a valid row onto a failed partial write", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-write-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const start = () => CallTrace.start({ traceDir, enableTrace: true }, "write")!;
+  const trace = start();
+  const write = fs.writeFileSync;
+  const fault = t.mock.method(fs, "writeFileSync", (fd: number, data: string) => {
+    write(fd, data.slice(0, 32));
+    throw new Error("simulated partial write");
+  });
+  const payload = { input: [{ role: "user", content: "content" }] };
+  trace.request(payload);
+  fault.mock.restore();
+  trace.request(payload);
+  start().request(payload);
+  const read = (key: string) => fs.readFileSync(path.join(traceDir, "write", key + ".jsonl"), "utf8")
+    .trim().split("\n").map(line => JSON.parse(line));
+  const hashes = read("blobs").map(blob => blob.h);
+  for (const row of read("requests")) {
+    assert.ok([row.frame, ...row.items].every(h => hashes.includes(h)));
+  }
+});
+
+test("Pi Messages trace reports declared tools and omits structured credentials", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-pi-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "pi")!;
+  trace.request({ context: { messages: [{ role: "system", toolsAdded: [{ name: "bash" }] }] },
+    options: { accessToken: "FAKE_ACCESS", refresh_token: "FAKE_REFRESH", clientSecret: "FAKE_CLIENT" } });
+  assert.doesNotMatch(fs.readFileSync(path.join(traceDir, "pi/blobs.jsonl"), "utf8"), /FAKE/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(traceDir, "pi/requests.jsonl"), "utf8")).tools, ["bash"]);
+});

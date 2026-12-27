@@ -1,18 +1,18 @@
-# Pi Workbench · local candidate · 2026-12-27
+# Pi Workbench · local release · 2026-12-27
 
-## Cutover is pending
+## Active installation
 
-- This branch shares the `she-pi` Git history. It is not a second product repository. The original `main` checkout still supplies the global Freehand link and the installed `she-pi-hub.service` command. Do not move it or merge these directory changes over it yet.
-- The live Sidechat entry still selects `769d8ec2796e`. The [source and MIT license](extensions/sidechat) match that release. The research repository keeps its frozen copy.
-- Independent review is outstanding. After review and deployment approval, follow [build, cutover and rollback](docs/releases.md). Switch discovery and the unit before renaming the repository. Preserve the Git common directory and all linked worktrees.
-- Release paths, not the checkout, select terminal packages and the Hub. The Hub includes Web and its own Freehand factory. It skips terminal and project extensions, but retains skills and project instructions. Keep the SDK pinned to the verified version.
+- Global Pi 1.12.0 now discovers Freehand and Sidechat from separate read-only packages under `~/.local/share/pi-workbench/releases/`. The old checkout link is out of discovery. The existing `pi-info` and `pstack` installs remain in place.
+- The enabled user unit `she-pi-hub.service` starts the packaged Session Hub on loopback. Web and the headless Freehand factory ship with it. The factory skips terminal and project extensions but keeps skills and project instructions. The service no longer runs from a checkout.
+- [Release and rollback](docs/releases.md) covers the Pi `packages` setting and `hub-release.env`. Verify the selected lock against its versioned SDK. Use an idle new terminal to pick up changed paths. Do not downgrade during repair.
+- Keep runtime names, user journals, bridge events and the service ID stable across the repository rename. The [ownership decision](docs/adr/0001-pi-workbench.md) records the licensed Sidechat snapshot and release boundaries.
 
 ## Local checks
 
 - Pi 1.11.0 and 1.12.0 passed strict TypeScript, `npm test` (125 tests each), and [packaged CLI and Hub checks](scripts/check-tui.py) with a synthetic loopback model. No physical model was used for these checks.
 - Both SDKs exercised old and new terminal owners, missing and duplicate providers, invalid drafts, adopted deletions, empty context, full-width answers and Sidechat rollback. The main wire declared Bash only. Sidechat declared no tools.
 - The [recovery matrix](docs/recovery.md) passed 103 scenarios and 351 loopback requests using the old `c821cbc` entry and packaged Freehand. The mutation checks detected all six deliberate changes.
-- The service template passed `systemd-analyze --user verify`. This is not a service restart or deployment check.
+- Independent reviewers exercised the release from separate clones. A disposable systemd unit created a headless owner. The upgraded local service retained all three attached terminals, accepted a new Pi connection and served the authenticated Web client.
 
 ## Operating limits
 

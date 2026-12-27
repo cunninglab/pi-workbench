@@ -7,7 +7,7 @@ SHE_PI_PI_DIST=$(realpath -e "${1:?Pass /path/to/pi-coding-agent/dist/index.js}"
 pkg=$(dirname "$(dirname "$SHE_PI_PI_DIST")")
 scratch=$(mktemp -d /tmp/she-pi.XXXXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
-export HOME="$scratch" PI_CODING_AGENT_DIR="$scratch/agent" SHE_PI_RUNTIME_DIR="$scratch/runtime" PI_OFFLINE=1
+export TMPDIR="$scratch" HOME="$scratch" PI_CODING_AGENT_DIR="$scratch/agent" SHE_PI_RUNTIME_DIR="$scratch/runtime" PI_OFFLINE=1
 unset SHE_PI_TRACE_DIR SHE_PI_TRACE SHE_PI_ENABLE_BRIDGE
 mkdir "$PI_CODING_AGENT_DIR"
 bash scripts/install-pi-ext.sh --apply
@@ -41,4 +41,4 @@ JS
 node_modules/.bin/tsc --version
 node_modules/.bin/tsc --project "$scratch/check.json"
 npm test
-python3 scripts/check-tui.py "$pkg/dist/bundle/cli.js"
+python3 -E scripts/check-tui.py "$pkg/dist/bundle/cli.js"

@@ -149,7 +149,7 @@ async function createOfflineRuntime(baseUrl: string) {
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-test("M1.1 strict bash-only with real user Pi plugins loaded", async (t) => {
+test("M1.1 strict bash-only with Pi agent directory discovery", async (t) => {
   const mock = await startMockOpenAIServer([{ text: "strict bash ok" }]);
   t.after(() => mock.close());
   const runtime = await createOfflineRuntime(mock.url);
@@ -1556,4 +1556,23 @@ test("Aborting an executing Bash command does not replay its side effect", { tim
   assert.deepEqual(rows.flatMap((m: any) => m.tool_calls ?? []).map((call: any) => call.id), ["interrupt"]);
   assert.deepEqual(rows.filter((m: any) => m.role === "tool").map((m: any) => m.tool_call_id), ["interrupt"]);
   assert.equal(fs.readFileSync(effect, "utf8"), "x");
+});
+
+test("Pi warming can reuse only a confirmed, unchanged draft", async t => {
+  const { sm, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }]);
+  const session = await open(sm);
+  await session.prompt("BEFORE");
+  const decide = () => session.extensionRunner.emitCacheWarmingDecision({
+    type: "cache_warming_decision", warmCost: 1, missCost: 5, continuationProbability: 1, action: "warm",
+  });
+  assert.equal(await decide(), "warm");
+  const draft = fs.readFileSync(transcriptPath, "utf8");
+  fs.writeFileSync(transcriptPath, draft.replace("BEFORE", "EDITED"));
+  assert.equal(await decide(), "stop");
+  await session.prompt("AFTER");
+  assert.equal(await decide(), "warm");
+  fs.writeFileSync(transcriptPath, "[");
+  assert.equal(await decide(), "stop");
+  fs.unlinkSync(transcriptPath);
+  assert.equal(await decide(), "stop");
 });

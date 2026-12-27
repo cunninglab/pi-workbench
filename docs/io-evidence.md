@@ -23,6 +23,35 @@ A newline commits a trace record. Reopening discards a suffix lacking a newline,
 
 The red runs are `red.log`, `red-close.log` and `red-tool-summary.log`. The final targeted run is `final-targeted.log`. Pi 1.12.0's Bedrock ConverseStream code constructs `image.source.bytes` from base64 before passing the request to `onPayload`. Its Gemini Interactions code uses `mime_type`. The existing real Pi trace test uses a loopback Chat Completions server and a real image attachment. The Bedrock and Gemini tests exercise the SDK request shapes directly, without using those providers' online APIs.
 
+## Runtime d431f63
+
+The last five alternating runs on the same fixtures used independent
+processes and preceded the end-to-end benchmark. All 20 uninstrumented
+processes passed. Times are p50 / p95 / p99 in milliseconds.
+
+| Operation | Samples per revision | 9bbd62f | d431f63 |
+| --- | ---: | --- | --- |
+| First short trace | 120 | 0.418 / 1.329 / 2.585 | 0.203 / 0.451 / 2.923 |
+| First long trace | 40 | 121.541 / 156.188 / 169.559 | 34.785 / 63.552 / 88.098 |
+| Warm long trace | 160 | 20.761 / 31.561 / 36.451 | 18.400 / 27.243 / 32.808 |
+| Reopen long trace | 40 | 6.377 / 9.032 / 9.590 | 6.151 / 8.540 / 8.857 |
+| Bridge without receivers | 320 | 0.014 / 0.030 / 0.081 | 0.013 / 0.037 / 0.098 |
+| Bridge with active reader | 320 | 0.195 / 0.447 / 0.628 | 0.202 / 0.443 / 0.521 |
+
+The 40 first long traces ranged from 115.76 to 169.56 ms on the baseline
+and 32.81 to 88.10 ms on the candidate. Median CPU time fell from 130.21
+to 41.32 ms. Instrumentation separately confirmed two opens, twelve path
+stats and all 4,099 writes in the candidate. The active reader received
+every event. The new Bridge disconnected five of five stalled readers.
+The old Bridge disconnected none. Peak RSS across all three Bridge scenarios
+was 153.61–157.38 MiB on the baseline and 86.68–90.50 MiB on the candidate.
+This measures a bounded disconnect and resync policy. Timing calls made
+after a disconnect would not represent delivery to a slow consumer.
+
+Raw evidence is in `../harness-research/.audit/freehand26/io/d431f63-*.json`.
+The same audit root has `d431f63/io.txt` and `d431f63/retest-io.sh`.
+The following sections preserve the earlier prototype and repeat results.
+
 ## Trace performance
 
 Five alternating runs per checkout, Node 26.13.1, using separate processes and temporary directories on the same host during normal shared-worktree activity. The long fixture has 4,096 distinct simulated message and tool-result rows of roughly 512 bytes and one 1 MiB image. Warm requests retain the prefix and append a short user row. Each run verifies every request reference resolves, the unique blob count is correct, the Bash declaration remains in telemetry, and image base64 is absent.
@@ -75,9 +104,9 @@ node --test tests/{bridge,calltrace}.test.ts
 
 Raw JSON, environment, intermediate source snapshots, CPU profiles and integration results are in `../harness-research/.audit/freehand26/io/`. The harness isolates Bridge and trace costs. It does not measure model streaming latency, kernel-level call counts, actual disk persistence, or browser-side SSE backpressure. A single outbound event can exceed the backlog cap by design. Per-connection limits do not bound the sum of all connected clients' memory. Tests exercised Linux Unix sockets and a synthetic peer stall. The separate Hub/Web/Chromium integration run passed 61 tests at the point of measurement.
 
-## Final repeat at 573c9ed
+## Intermediate repeat at 573c9ed
 
-A further five alternating runs on the final production files also included
+A further five alternating runs on the intermediate files also included
 credential-field filtering, the Pi Messages declaration summary and the
 stop-on-write-error change. Results below use the same fixture and sample
 counts as above. The raw samples and the corrected aggregation script are in

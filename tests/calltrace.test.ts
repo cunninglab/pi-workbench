@@ -341,3 +341,14 @@ test("CT.6 reopening after a torn blob rewrites it before logging a reference", 
   const request = JSON.parse(fs.readFileSync(requests, "utf8"));
   for (const h of [...request.items, request.frame]) assert.ok(hashes.has(h));
 });
+
+test("CT.7 request summaries show Google and Bedrock function names", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-tools-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "tools");
+  assert.ok(trace);
+  trace.request({ config: { tools: [{ functionDeclarations: [{ name: "bash" }] }] } });
+  trace.request({ toolConfig: { tools: [{ toolSpec: { name: "bash" } }] } });
+  const rows = fs.readFileSync(path.join(traceDir, "tools/requests.jsonl"), "utf8").trim().split("\n");
+  assert.deepEqual(rows.map(line => JSON.parse(line).tools), [["bash"], ["bash"]]);
+});

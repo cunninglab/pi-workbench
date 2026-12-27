@@ -9,28 +9,32 @@ import { hash } from "./transcript.ts";
 const safeHeader = /^(?:content-type|x-request-id|request-id|openai-processing-ms|openai-version|x-ratelimit-[\w-]+|retry-after)$/i;
 const secretField = /^(?:authorization|proxy-authorization|cookie|set-cookie|(?:[\w-]+-)?api[-_]?key)$/i;
 
-function image(mimeType: string, data: string) {
-  const bytes = Buffer.from(data, "base64");
+function image(mimeType: string, bytes: Uint8Array) {
   return { __redacted_image: true, mimeType, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
 }
 
-function sanitize(value: unknown): unknown {
+function sanitize(value: unknown, omitHeaders = false): unknown {
   if (typeof value === "string") {
     const match = /data:(image\/[\w.+-]+)(?:;[^,]*)?;base64,/i.exec(value);
-    if (match) return image(match[1]!, value.slice(match.index + match[0].length));
+    if (match) return image(match[1]!, Buffer.from(value.slice(match.index + match[0].length), "base64"));
     return value;
   }
-  if (Array.isArray(value)) return value.map(sanitize);
+  if (Array.isArray(value)) return value.map(item => sanitize(item, omitHeaders));
   if (!value || typeof value !== "object") return value;
   const obj = value as Record<string, unknown>;
-  const mime = obj.mimeType ?? obj.media_type;
+  // Bedrock supplies bytes in its pre-serialization ConverseStream input.
+  const bytes = (obj.source as { bytes?: unknown } | undefined)?.bytes;
+  if (bytes instanceof Uint8Array && typeof obj.format === "string") {
+    return image(`image/${obj.format}`, bytes);
+  }
+  const mime = obj.mimeType ?? obj.media_type ?? obj.mime_type;
   if (typeof obj.data === "string" && (obj.type === "image" || obj.type === "base64" ||
       (typeof mime === "string" && mime.startsWith("image/")))) {
-    return image(typeof mime === "string" ? mime : "image/unknown", obj.data);
+    return image(typeof mime === "string" ? mime : "image/unknown", Buffer.from(obj.data, "base64"));
   }
   return Object.fromEntries(Object.entries(obj)
-    .filter(([key]) => !secretField.test(key) && key !== "toJSON")
-    .map(([key, item]) => [key, sanitize(item)]));
+    .filter(([key]) => !secretField.test(key) && key !== "toJSON" && (!omitHeaders || !/^headers$/i.test(key)))
+    .map(([key, item]) => [key, sanitize(item, omitHeaders)]));
 }
 
 function directory(dir: string, create: boolean) {
@@ -70,9 +74,11 @@ function append(file: string, line: string) {
 // even when a single tool result or a session spans hundreds of megabytes.
 function* linePrefixes(file: string) {
   const buffer = Buffer.alloc(64 * 1024);
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
   let prefix = "";
   let lastByte: number | undefined;
+  let offset = 0;
+  let committed = 0;
   try {
     for (;;) {
       const length = fs.readSync(fd, buffer);
@@ -85,20 +91,20 @@ function* linePrefixes(file: string) {
         prefix += chunk.toString("ascii", start, Math.min(end, start + 80 - prefix.length));
         if (end > start) lastByte = chunk[end - 1];
         if (newline < 0) break;
+        committed = offset + newline + 1;
         if (lastByte === 0x7d) yield prefix; // Only index lines ending in }.
         lastByte = undefined;
         prefix = "";
         start = newline + 1;
       }
+      offset += length;
     }
+    // A newline commits a record. A torn suffix can end with a nested value's }.
+    if (offset > committed) fs.ftruncateSync(fd, committed);
   } finally {
     fs.closeSync(fd);
   }
-  // Isolate a partial last line after an interrupted write.
-  if (prefix) {
-    append(file, "");
-    if (lastByte === 0x7d) yield prefix;
-  }
+
 }
 
 const files = ["blobs.jsonl", "requests.jsonl"];
@@ -201,13 +207,10 @@ export class CallTrace {
     }
   }
 
-  private put(value: unknown): string {
+  private put(value: unknown, batch: Map<string, string>): string {
     const json = JSON.stringify(value);
     const h = hash(json);
-    if (!this.seen.has(h)) {
-      append(this.blobs, `{"h":"${h}","v":${json}}`);
-      this.seen.add(h);
-    }
+    if (!this.seen.has(h) && !batch.has(h)) batch.set(h, `{"h":"${h}","v":${json}}`);
     return h;
   }
 
@@ -215,14 +218,20 @@ export class CallTrace {
     this.pending = undefined;
     try {
       const ts = Date.now();
-      const body = sanitize(payload) as Record<string, unknown>;
+      const body = sanitize(payload, true) as Record<string, unknown>;
       const key = Array.isArray(body.messages) ? "messages" : "input";
       const list = body[key];
-      const items = Array.isArray(list) ? list.map(item => this.put(item)) : [];
+      const batch = new Map<string, string>();
+      const items = Array.isArray(list) ? list.map(item => this.put(item, batch)) : [];
       if (Array.isArray(list)) body[key] = "<items>";
       const tools = declaredTools(body, list);
+      const frame = this.put(body, batch);
+      for (const [hash, line] of batch) {
+        append(this.blobs, line);
+        this.seen.add(hash);
+      }
       append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools,
-        key: Array.isArray(list) ? key : undefined, items, frame: this.put(body) }));
+        key: Array.isArray(list) ? key : undefined, items, frame }));
       this.pending = { ts };
     } catch { /* Tracing must never interrupt a turn. */ }
   }

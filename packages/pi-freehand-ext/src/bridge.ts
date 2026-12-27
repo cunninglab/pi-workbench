@@ -15,6 +15,10 @@ import {
 type WithoutSequence<T> = T extends HubEvent ? Omit<T, "seq"> : never;
 type BridgeEvent = WithoutSequence<HubEvent>;
 
+// Match the Hub HTTP body limit. A single outbound snapshot may be larger.
+const maxCommandBytes = 32 * 1024 * 1024;
+const maxQueuedBytes = 1024 * 1024;
+
 interface BridgeOptions {
   runtimeDir?: string;
   getSession(): SessionDescriptor;
@@ -73,8 +77,19 @@ export async function startBridge(options: BridgeOptions): Promise<{
     return JSON.stringify({ ...event, seq: ++seq }) + "\n";
   }
 
+  function write(client: net.Socket, line: string): void {
+    if (!client.writable) return;
+    if (client.writableNeedDrain &&
+        client.writableLength + Buffer.byteLength(line) > maxQueuedBytes) {
+      // Dropping deltas corrupts the view. Reconnection starts from a snapshot.
+      client.destroy();
+      return;
+    }
+    client.write(line);
+  }
+
   function send(client: net.Socket, event: BridgeEvent): void {
-    if (client.writable) client.write(encode(event));
+    if (client.writable) write(client, encode(event));
   }
 
   function reportError(client: net.Socket, error: unknown): void {
@@ -82,7 +97,7 @@ export async function startBridge(options: BridgeOptions): Promise<{
   }
 
   async function handle(client: net.Socket, line: string): Promise<void> {
-    if (closing) return;
+    if (closing || client.destroyed) return;
     let command: unknown;
     try {
       command = JSON.parse(line);
@@ -137,25 +152,34 @@ export async function startBridge(options: BridgeOptions): Promise<{
       return;
     }
 
-    let pending = Promise.resolve();
-    let buffer = "";
-    client.setEncoding("utf8");
-    client.on("data", (chunk: string) => {
-      buffer += chunk;
-      let start = 0;
-      let newline = buffer.indexOf("\n");
-      while (newline !== -1) {
-        const line = buffer.slice(start, newline).trim();
-        if (line) {
-          pending = pending.then(() => handle(client, line))
-            .catch((error: unknown) => reportError(client, error));
-        }
-        start = newline + 1;
-        newline = buffer.indexOf("\n", start);
-      }
-      buffer = buffer.slice(start);
-    });
+    void readCommands(client).catch(() => client.destroy());
   });
+
+  async function readCommands(client: net.Socket): Promise<void> {
+    let fragments: string[] = [];
+    let bytes = 0;
+    client.setEncoding("utf8");
+    // Pull another chunk only after processing the current one.
+    for await (const chunk of client) {
+      const lines = String(chunk).split("\n");
+      const tail = lines.pop()!;
+      for (const line of lines) {
+        if (closing || client.destroyed) return;
+        if (bytes + Buffer.byteLength(line) > maxCommandBytes) return;
+        fragments.push(line);
+        const command = fragments.join("").trim();
+        fragments = [];
+        bytes = 0;
+        if (command) {
+          try { await handle(client, command); }
+          catch (error) { reportError(client, error); }
+        }
+      }
+      bytes += Buffer.byteLength(tail);
+      if (bytes > maxCommandBytes) return;
+      if (tail) fragments.push(tail);
+    }
+  }
 
   function close(): Promise<void> {
     closing ??= new Promise<void>((resolve, reject) => {
@@ -194,7 +218,7 @@ export async function startBridge(options: BridgeOptions): Promise<{
       if (clients.size === 0) return;
       const line = encode(event);
       for (const client of clients) {
-        if (client.writable) client.write(line);
+        write(client, line);
       }
     },
     close,

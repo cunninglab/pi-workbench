@@ -1,6 +1,6 @@
 # she-pi
 
-Transport-agnostic daily Agent Harness built on Pi `1.10.0`.
+Terminal-first Pi Freehand extension and optional local session Hub. [Compatibility and upgrade checks](docs/freehand.md) cover Pi 1.11.0 and 1.12.0.
 
 ## Architecture (Four Decoupled Layers)
 
@@ -53,9 +53,14 @@ a conflict after interrupted publication, move the unresolved draft aside first.
 relevant edits to the recovered view. A missing Bash result in a recovered suffix is marked
 unknown, not reconstructed. Check the actual effects before considering a retry.
 
-For an invalid saved draft, open the session first. Replace the **whole**
+For an invalid saved draft or an orphaned native tool result, open the session first. Replace the **whole**
 working view through the point of opening, including any results you want to retain. Only new
 entries after open are appended. The extension cannot tell which older rows are on disk.
+
+Use one Freehand release per loader. A second discovery of the same release is supported.
+Run the Hub with the same extension sources as automatic discovery. Trust installed plugins
+to preserve the Bash loadout, draft checks and outgoing requests. Pi permits a later hook
+to change an earlier hook's result.
 
 After a draft edit, use tree navigation without a summary. Pi's branch summarizer reads raw
 journal entries, so this extension declines that operation on branches with edited history.
@@ -67,3 +72,6 @@ By default, calltrace stores provider requests, response metadata and context ed
 traces to its `traces/` subdirectory. Set `SHE_PI_TRACE_DIR` to override the location
 or `SHE_PI_TRACE=0` to disable recording. Images are replaced with hashes and sizes.
 Treat traces as sensitive because they retain prompt text and tool output even after edits.
+Keep credentials out of those fields. After a partial write the recorder stops appending
+until reload or reopen, when it discards the unfinished line. A slow Bridge reader may be
+disconnected and must resync from a fresh snapshot. See [I/O behavior](docs/io-evidence.md).

@@ -28,3 +28,145 @@ service. A smaller implementation that loses any of these properties fails.
   under equivalent behavior. Measure full requests and individual costs.
   Do not trust mtime, the length of a conversation or a wall clock as proof
   of identical content. Include traces on and off, and slow observers.
+
+## Upgrade procedure
+
+Use a non-live worktree on Linux. The CLI test needs a PTY, Python 3, Bash,
+and Node. The browser suite uses /usr/bin/chromium. The original host used
+Node 26.13.1 and Chromium 156. The only project development dependencies
+are the compiler and Node declarations. Use a private npm prefix for an
+uninstalled Pi candidate. Pin the version selected from the
+[npm release metadata](https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest).
+
+```sh
+npm ci --ignore-scripts
+# Example with two existing installs. Substitute the current and target SDKs.
+releases="$HOME/.pi/agent/install/releases"
+entry=node_modules/@earendil-works/pi-coding-agent/dist/index.js
+old="$releases/1.11.0/$entry"
+next="$releases/1.12.0/$entry"
+npm run check:pi -- "$old"
+npm run check:pi -- "$next"
+# For an uninstalled candidate use a separate temp prefix instead.
+# prefix=$(mktemp -d)
+# npm install --prefix "$prefix" "@earendil-works/pi-coding-agent@$version"
+# next="$prefix/$entry"
+# npm run check:pi -- "$next"
+```
+
+1. Compare the installed CLI's package version to the actual SDK resolved
+   by `packages/hub/src/spawner.ts`. Explicit `SHE_PI_PI_DIST` wins over
+   the managed release. The original README/package metadata said 1.10.0.
+   Neither specified development dependencies nor an SDK type resolution.
+   The release pointer, installed Pi packages and npm stable label all
+   reported 1.12.0 on 2026-12-26. The adjacent local install was 1.11.0.
+2. The check command resolves the SDK's ESM dependencies, requires matching
+   versions of coding-agent, agent-core and ai, and binds strict TypeScript
+   to their actual declarations. It uses a temporary home and a symlink to
+   this checkout. It runs `npm test`, then a real bundled CLI through PTY
+   discovery, pending edit, idle reload, session replacement, shutdown and
+   explicit print mode. A type error, unexpected transport or leaked listener
+   fails the check. Save stdout and stderr. A standalone test run does not
+   establish that types and executable refer to the same release.
+3. Run the [cross-process recovery matrix](recovery.md) with the last deployed
+   extension and the candidate. Inspect the raw wires, not just exit codes.
+   If a cut no longer triggers, identify the new persistence boundary first.
+   Preserve an old-reader control. Keep mixed-version tests sequential per file.
+4. Repeat the [performance runs](bench-pi.md) and [I/O probes](io-evidence.md)
+   on the same filesystem. Compare warm and cold samples separately. Check
+   normalized payloads, edit retention, trace counts, GC and worst cases.
+   Include a fixture for each new provider declaration and image representation.
+5. Recheck the [extension event contract](https://docs.earendil.com/pi/latest/extensions)
+   against the selected release's installed source. Review changed assumptions
+   below, then independently rerun failures with a clean checkout. No automatic
+   switch of global symlinks, Hub restart or push is part of these commands.
+
+## Ownership and failure boundaries
+
+| Pi location under dist/core | Dependency and observable check |
+| --- | --- |
+| resource-loader.js, event-bus.js, extensions/loader.js | Discovery can run twice before binding. Subscribers run synchronously through their first await. Invalidating a runner removes subscriptions. A discovery-only instance must never claim ownership. Count publication receipts and check the wire across repeated loads. |
+| agent-session.js, agent-session-runtime.js | Session shutdown precedes replacement or reload. Plain SDK dispose alone does not dispatch shutdown. The Hub explicitly emits it. Check socket replacement, removal, fresh draft paths and branch state. |
+| extensions/runner.js, sdk.js | Context receives cloned conversation rows. Pi restores system and tool state. Handlers can replace previous results. Test the actual adapter output after an earlier plugin changes it. |
+| session-manager.js | Journal entries include parents, custom entries have no visible message, and projection applies native omissions. The marker survives removal of the message next to it. Test live changes, equal timestamps, branch navigation and interruption. |
+| agent-session.js, extensions/runner.js | Pi catches hook exceptions and may otherwise continue. Ordinary requests must abort on invalid drafts. Edited compaction depends on mutable preparation. Freezing that event is an upstream-change simulation. The old hook leaked a fourth request. The new one cancels. |
+| cache-warmer.js, agent-session.js | Warming can replay the prior request without another context transform. Check the actual SDK decision hook on changed, unreadable and clean files. Test threshold and overflow separately. |
+| pi-ai/dist/api, pi-agent-core/dist | Provider conversion and transport follow context. Preserve zeroed receipts for unmeasured assistants and one matching measured response. Verify output budget changes after edits, prompt changes and model round trips. |
+
+The SDK remains unmodified. These checks depend on observable behavior beyond
+the TypeScript API, including error handling, callback order, the default
+compactor using the modified object, and provider payload shapes. Independent
+plugins execute trusted code. A later plugin can replace the outgoing body,
+override a cache decision or inspect the original journal. Virtual routing
+can see raw rows before Freehand. No public hook can sandbox another plugin.
+
+## Why keep these steps
+
+* Native Pi alone runs Bash, handles tools, retries and estimates usage, and
+  persists a branch tree. The native benchmark has no editable file. Native
+  context edits replace or omit existing rows. The product also supports
+  insertion, reorder, image expansion and whole-view repair. Implementing
+  that as a sequence of native omissions would expose intermediate states.
+  The double-interruption experiment demonstrates exactly that failure
+  for native recovery. Keep one custom override and the native suffix.
+* The session manager is read-only to an extension. The old implementation
+  wrote an owner symbol into it and claimed a loader at discovery. Two
+  discovery passes yielded read, bash, edit and write in one real request.
+  One startup query now resolves options and ownership without that mutation.
+  No extra tool, registry service or Pi runtime dependency is needed.
+* Commit intent to Pi, rename the temporary file, then confirm. Only the
+  confirmation distinguishes an external rewrite after publication from a
+  failed rename followed by conflicting edits. In-memory Pi uses the same
+  custom entries so idle reload does not drop a pending edit. In-memory
+  state has no process-restart guarantee. The visible JSON file still has
+  the original formatting and the same journal schema.
+* Use journal position as the authority, and fingerprint at the projected
+  position as a consistency check. The old timestamp fallback could restore
+  deleted content and discard late rows. Identical messages can occupy
+  different positions. Recompute cuts after native edits. Otherwise walk
+  only the new parent links to the last confirmation. The local prototype
+  measured 0.009 / 0.257 / 1.855 ms per full projection at 10 / 1,000 /
+  10,000 rows. Walking the fixed two-entry suffix took under 0.001 ms on
+  this microbenchmark. This is a cost comparison of the lookup alone.
+* Read and hash every file. Device, inode, size, mtime and ctime collide in
+  real writes. Decode bytes only for a changed draft and reject malformed
+  UTF-8. Adding a second history-sized string cache would retain an extra
+  copy. The working file and the provider payload still require linear work
+  in bytes. Repeated full publications over a growing session can cost
+  quadratic total bytes. No fsync or machine-power-loss guarantee is implied.
+* Index existing telemetry by timestamp, then check full identity before
+  reuse. This avoids hashing untouched imported history. A WeakMap keyed
+  by Pi objects would miss after each structured clone. Turn lines are
+  scoped to the current run, including its elapsed time and observed costs.
+  The authoritative ledger remains Pi's journal. The extension does not
+  know the remote cache hit rate or billing.
+* Recorder and Bridge failure isolation need separate behavior. A slow
+  reader reconnects for a snapshot. A partial recorder write disables
+  appends until reopen. Traces never drive recovery. File recovery and
+  socket behavior are covered in the I/O report.
+
+## Rollback and evidence
+
+This branch leaves the live checkout untouched. To reject the candidate,
+keep using the original checkout. For a later authorized rollback, preserve
+the journal, draft and traces, stop all writers, and use the previous matching
+Pi and extension pair together. Test a copy first. Older readers can reintroduce
+the defects described above. Reverse migration of a new live session is
+outside this forward matrix. A deletion from a draft never erases old logs.
+
+Host-local raw evidence is in `../harness-research/.audit/freehand26/`.
+The directory includes `env.log`, `baseline`, `red-*`, `proto.mjs`,
+`boundary.mjs`, the corresponding observations, and separate `recovery/`,
+`bench/` and `io/` runs. All sessions used for fault injection were synthetic.
+
+For an indicative token comparison, the separate local `token-sample/probe.mjs`
+used `js-tiktoken@1.0.21` with `o200k_base` on the uncompressed first
+repetition of the short workload. It sums the content fields including system
+text after replacing the random directory suffix and elapsed seconds. First
+request text was 474 native and 449 with either Freehand. At request 12 the
+counts were 529 and 979 respectively. The extra 450 tokens at that point
+include the replayed telemetry. Removing it would change the product.
+This one illustrative encoding excludes protocol framing and tool schemas.
+It cannot predict a provider invoice. The tokenizer is outside the project
+dependencies. Run the local probe against `bench/573c9ed-measured` (the
+directory containing `short-*-0.json.gz`) to reproduce these observations.

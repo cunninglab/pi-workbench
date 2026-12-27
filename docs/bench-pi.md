@@ -54,27 +54,40 @@ Reading the draft only when filesystem metadata changes can lose valid edits. On
 
 ## Measured results on Pi 1.12.0
 
-The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. The candidate was `6ac06f0`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed the request checks.
+The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. The final production sources were frozen at `573c9ed`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed between 02:11:55 and 02:15:08 UTC on 2026-12-27. The trace scenario also verified that every request produced a record with an intact response and blob references.
 
 | Workload | Warm median native, baseline, candidate (ms) | Baseline p95 / p99 (ms) | Candidate p95 / p99 (ms) | Warm median CPU baseline, candidate (ms) |
 | --- | --- | --- | --- | --- |
-| short | 4.59 / 5.41 / 5.17 | 24.22 / 26.81 | 18.45 / 25.35 | 13.69 / 12.32 |
-| long | 16.09 / 17.78 / 15.66 | 45.60 / 48.19 | 41.38 / 52.60 | 30.19 / 26.61 |
-| large | 15.15 / 25.21 / 22.98 | 42.57 / 55.11 | 41.03 / 63.30 | 29.04 / 24.40 |
-| tools | 41.37 / 48.97 / 50.08 | 58.22 / 70.37 | 67.73 / 76.07 | 50.28 / 52.13 |
-| tool-output | 56.55 / 72.62 / 77.07 | 110.65 / 161.95 | 126.14 / 183.35 | 64.30 / 67.72 |
-| image | 50.33 / 51.32 / 45.70 | 69.98 / 72.89 | 90.63 / 96.89 | 71.27 / 62.75 |
-| edits | — / 5.71 / 5.54 | 21.10 / 23.07 | 20.44 / 22.17 | 11.62 / 12.37 |
-| trace | 5.26 / 5.90 / 5.91 | 16.14 / 26.74 | 20.47 / 23.41 | 13.28 / 14.29 |
+| short | 4.51 / 5.21 / 5.81 | 21.21 / 24.67 | 18.46 / 32.68 | 12.38 / 12.53 |
+| long | 14.04 / 17.87 / 16.64 | 43.65 / 47.34 | 38.73 / 44.08 | 29.16 / 31.06 |
+| large | 15.09 / 23.96 / 22.70 | 42.77 / 52.06 | 38.68 / 40.11 | 25.04 / 24.42 |
+| tools | 41.69 / 43.57 / 50.69 | 70.32 / 73.81 | 74.42 / 74.68 | 50.13 / 53.55 |
+| tool-output | 59.42 / 75.02 / 78.55 | 121.18 / 125.37 | 119.41 / 130.83 | 72.58 / 73.32 |
+| image | 46.77 / 45.27 / 45.58 | 77.94 / 83.83 | 92.46 / 119.62 | 69.30 / 60.63 |
+| edits | — / 6.06 / 7.89 | 22.33 / 31.82 | 50.63 / 59.14 | 11.54 / 13.54 |
+| trace | 6.01 / 10.38 / 10.19 | 37.37 / 111.43 | 23.96 / 50.35 | 12.06 / 10.73 |
 
-Median cold time to first request on the short workload was 1,005 ms native, 1,098 ms baseline and 1,074 ms candidate. Median idle reload was 1.28, 1.89 and 2.04 ms respectively. On the large workload, median peak RSS was 220, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. The reduction in hashing and decoding work improves CPU time in the large workload. Bash-heavy medians and several p99s increased in this sample. The data supports a narrower improvement in several common histories and leaves Bash throughput and tail latency as open performance questions.
+Review and Chromium jobs overlapped some later samples. The host's one-minute load average reached 9.86 during the edits and trace workloads. Keep the original rows as observations under shared load. A separate retest below started after the identified competing jobs exited. Host load rose again during the trace retest.
+
+Median cold time to first request on the short workload was 974 ms native, 1,048 ms baseline and 1,056 ms candidate. Median idle reload was 1.25, 1.87 and 2.00 ms respectively. On the large workload, median peak RSS was 207, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. In both the preliminary and final comparison, the long and large workload medians improved while continuous Bash and large tool output medians increased. The short and image workload changes had mixed directions across the two comparisons.
 
 Both extension versions sent the same request after normalizing the synthetic path and elapsed seconds. On the short workload they sent 5,244 bytes on the final request versus 3,928 bytes from native Pi. This difference includes the Freehand prompt and turn telemetry. The mock provider supplies fixed token usage, so the comparison establishes the wire cost in bytes and prefix stability.
 
-The exact invocation, per-process metrics, compressed requests and environment fingerprints are under `../harness-research/.audit/freehand26/bench/6ac06f0-measured/`. The recorded p0 and p100 bound the observed variation.
+The invocation, per-process metrics, compressed requests and environment fingerprints are under `../harness-research/.audit/freehand26/bench/573c9ed-measured/`. The recorded p0 and p100 bound the observed variation. The earlier full comparison with candidate `6ac06f0` remains under `6ac06f0-measured/` in the same directory.
 
 ### Separate CPU profiles and memory series
 
-The independent ext4 profile run measured twelve turns in each of the long and large workloads. Freehand accounted for 105.84 ms of sampled stack time for the large baseline and 75.12 ms for the large candidate. The long workload was 73.95 ms and 51.27 ms respectively. The large profile no longer shows UTF-8 decoding in the unchanged draft read path. The candidate probes only known telemetry timestamps before hashing message content. Publication remains the largest sampled caller. These are sampled stack times from one process per variant. Wall-clock comparisons use the unprofiled run above. Profiles are under `../harness-research/.audit/freehand26/bench/6ac06f0-profile/`.
+The independent ext4 profile run measured twelve turns per workload across nine processes with zero failures between 02:15:08 and 02:15:25 UTC. Freehand accounted for 103.69 ms of sampled stack time for the large baseline and 84.26 ms for the large candidate. The long workload was 109.91 ms and 59.85 ms respectively. Large tool output was 144.74 ms and 119.03 ms despite the higher wall-clock median. The large profile no longer shows UTF-8 decoding in the unchanged draft read path. The candidate probes known telemetry timestamps before hashing message content. Publication remains the largest sampled candidate caller. These are sampled stack times from one process per variant. They give no causal explanation for the slower Bash-heavy wall-clock runs. The long profile started while competing host load was dropping. Profiles are under `../harness-research/.audit/freehand26/bench/573c9ed-profile/`.
 
-The separate 220-turn short-workload run used one persistent Pi process per variant. Each provider request matched after normalizing extension metadata. Median warm latency at turns 11–40 was 3.22 / 4.29 / 4.39 ms for native / baseline / candidate. It was 5.16 / 12.03 / 8.61 ms at turns 191–220. Peak RSS was 201.84 / 269.31 / 265.87 MiB. Median observed heap usage in the final 30 turns was 75.37 / 93.79 / 92.89 MiB. GC observer totals were 59.08 / 76.54 / 65.62 ms. The working history grew at every turn. These samples cannot establish memory retention under a fixed-size steady workload. Per-turn measurements are under `../harness-research/.audit/freehand26/bench/6ac06f0-growth/`.
+The separate 220-turn short-workload run used one persistent Pi process per variant with zero failures between 02:15:25 and 02:15:34 UTC. Median latency at turns 11–40 was 3.35 / 4.69 / 4.48 ms for native / baseline / candidate. It was 6.19 / 8.64 / 9.47 ms at turns 191–220. Peak RSS was 205.46 / 272.98 / 269.38 MiB. Median observed heap usage in the final 30 turns was 75.69 / 93.15 / 92.56 MiB. GC observer totals were 72.33 / 80.51 / 62.18 ms. The working history grew at every turn. These samples cannot establish memory retention under a fixed-size steady workload. Per-turn measurements are under `../harness-research/.audit/freehand26/bench/573c9ed-growth/`.
+
+### Retest of editing and tracing
+
+The retest ran between 02:15:39 and 02:16:24 UTC with five fresh processes per variant and workload, 25 processes and 300 provider requests in total. All passed, including checks that the trace workload wrote paired request and response records with valid blob references.
+
+| Workload | Warm median native, baseline, candidate (ms) | Baseline p95 / p99 (ms) | Candidate p95 / p99 (ms) | Warm median CPU baseline, candidate (ms) |
+| --- | --- | --- | --- | --- |
+| edits | — / 6.34 / 6.13 | 23.40 / 29.64 | 27.81 / 30.92 | 11.16 / 11.26 |
+| trace | 10.29 / 15.28 / 15.25 | 41.85 / 65.03 | 35.91 / 79.58 | 12.57 / 11.90 |
+
+The baseline and candidate edit processes all finished in 1.19–1.29 seconds. The trace processes finished in 1.24–3.48 seconds as one-minute host load climbed from 8.19 to at least 12.56. Trace medians in the retest were nearly equal. Trace tail latency remained noisy, and the retest could not establish performance on an idle host. Original results and per-process load readings are under `../harness-research/.audit/freehand26/bench/573c9ed-quiet-retest/`.

@@ -34,6 +34,7 @@ const afterEdit = '[{"role":"user","content":"KEEP_EDIT","timestamp":1}]';
 const command = `printf '%s' '${afterEdit}' > user-edit.tmp && mv -- user-edit.tmp transcript.json && printf x >> effect && printf RESULT_ONCE`;
 let requests = [];
 let requestLog;
+let truncated = false;
 function messageText(row) {
   return typeof row.content === "string" ? row.content
     : Array.isArray(row.content) ? row.content.map(block => block.text ?? "").join("") : "";
@@ -62,7 +63,7 @@ const server = http.createServer(async (req, res) => {
     send({ role: "assistant" });
     send({ tool_calls: [{ index: 0, id: "edit_once", type: "function",
       function: { name: "bash", arguments: JSON.stringify({ command }) } }] });
-    send({}, "tool_calls");
+    send({}, truncated ? "length" : "tool_calls");
   } else {
     send({ role: "assistant", content: text });
     send({}, "stop");
@@ -166,6 +167,7 @@ async function scenario(label, action) {
   const dir = path.join(output, label);
   fs.mkdirSync(dir, { mode: 0o700 });
   requests = [];
+  truncated = label.endsWith("_native-split");
   requestLog = path.join(dir, "wire.jsonl");
   const row = { label, pass: true };
   try { await action(dir); } catch (error) {
@@ -224,6 +226,27 @@ try {
         }
       }
     }
+    await scenario(`${i}-${from.version}_native-split`, async dir => {
+      // Pi aborts truncated calls, writes their results and plans a continuation.
+      // The first process dies before that continuation. The restore then dies
+      // between the individual assistant and result omissions Pi writes.
+      await run(dir, from, oldFile, "truncate", "after-truncated-result", "", "SIGKILL");
+      const before = snapshot(dir, "truncated").entries;
+      const assistant = before.findLast(row => row.message?.role === "assistant");
+      const result = before.findLast(row => row.message?.role === "toolResult");
+      assert.equal(assistant.message.stopReason, "length");
+      assert.equal(result.message.toolCallId, "edit_once");
+      assert.equal(requests.length, 2);
+      await run(dir, from, oldFile, "native-recovery", "after-native-omit", "", "SIGKILL");
+      const omission = snapshot(dir, "split").entries.filter(row => row.type === "context_edit");
+      assert.deepEqual(omission.map(row => [row.targetId, row.replacement]), [[assistant.id, null]]);
+      assert.equal(requests.length, 2);
+      await run(dir, from, newFile, "restore");
+      snapshot(dir, "after");
+      assert.ok(!fs.existsSync(path.join(dir, "effect")));
+      assert.equal(requests.length, 2, "do not send an orphaned Bash result");
+      assert.match(fs.readFileSync(path.join(dir, "restore.log"), "utf8"), /tool result|draft recovery blocked/i);
+    });
     await scenario(`${i}-${from.version}_reload_old-new`, async dir => {
       await run(dir, from, oldFile, "reload", "none", newFile);
       snapshot(dir, "after");

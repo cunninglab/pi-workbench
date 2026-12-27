@@ -40,6 +40,8 @@ if (cut !== "none") {
       kill(cut);
     }
     const result = append(file, data, ...args);
+    if (cut === "after-truncated-result" && row?.message?.role === "toolResult") kill(cut);
+    if (cut === "after-native-omit" && row?.type === "context_edit") kill(cut);
     if (row?.customType === "she_pi_transcript_override") {
       publishingEdit = true;
       if (cut === "after-override") kill(cut);
@@ -60,13 +62,14 @@ if (cut !== "none") {
 
 const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ModelRuntime } =
   await import(pathToFileURL(sdkFile).href);
-const manager = phase === "create" || phase === "reload"
+const opening = phase === "create" || phase === "reload" || phase === "truncate";
+const manager = opening
   ? SessionManager.create(cwd, path.join(cwd, "sessions"))
   : SessionManager.open(fs.readFileSync(filePointer, "utf8"), cwd);
 assert.ok(manager.getSessionFile());
 fs.writeFileSync(filePointer, manager.getSessionFile());
 const settingsManager = SettingsManager.inMemory({
-  compaction: { enabled: false },
+  compaction: { enabled: phase === "native-recovery" },
   cacheWarming: "off",
   retry: { enabled: false },
 });
@@ -111,7 +114,7 @@ try {
     onError: error => console.error("extension error", error),
     uiContext: { notify: (message, severity) => console.error(severity, message) },
   });
-  if (phase === "create" || phase === "reload") {
+  if (opening) {
     await session.prompt("REMOVE_ME");
     await session.prompt("RUN_EDIT");
   }
@@ -123,7 +126,7 @@ try {
     await session.reload();
     assert.deepEqual([transcriptPath, manager.getSessionFile()].map(file => fs.readFileSync(file, "utf8")), before);
   }
-  if (phase !== "create") await session.prompt(phase === "blocked" ? "BLOCKED_ATTEMPT" : "RESUME_ME");
+  if (!opening || phase === "reload") await session.prompt(phase === "blocked" ? "BLOCKED_ATTEMPT" : "RESUME_ME");
   console.log(JSON.stringify(session.messages.at(-1)));
 } finally {
   session.dispose();

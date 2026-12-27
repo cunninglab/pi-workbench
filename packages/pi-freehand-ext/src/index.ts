@@ -4,6 +4,7 @@ import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ExtensionFactory, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
+import { filterDeclarations } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
@@ -122,47 +123,6 @@ const ownerChannel = "she-pi.freehand-ext.start";
 
 function toolText(result: { content?: { text?: string }[] }): string {
   return result.content?.map(block => block.text ?? "").join("") ?? "";
-}
-
-// Pi exposes the provider's pre-serialization object. Only inspect known
-// declaration sites. Tool results and argument objects can also contain "tools".
-function bashOnly(payload: unknown) {
-  if (!payload || typeof payload !== "object") return payload;
-  const body = payload as Record<string, unknown>;
-  const patch: Record<string, unknown> = {};
-  function onlyBash(tools: unknown) {
-    if (!Array.isArray(tools)) return;
-    const keep = tools.filter(t => (t?.function?.name ?? t?.toolSpec?.name ?? t?.name) === "bash");
-    return keep.length === tools.length ? undefined : keep;
-  }
-  const tools = onlyBash(body.tools);
-  if (tools) patch.tools = tools;
-  const bedrock = body.toolConfig as { tools?: unknown } | undefined;
-  const specs = onlyBash(bedrock?.tools);
-  if (specs) patch.toolConfig = { ...bedrock, tools: specs };
-  const config = body.config as { tools?: unknown } | undefined;
-  if (Array.isArray(config?.tools)) {
-    const declarations = config.tools.flatMap(t => Array.isArray(t?.functionDeclarations) ? t.functionDeclarations : []);
-    const keep = declarations.filter(t => t?.name === "bash");
-    if (keep.length !== declarations.length || config.tools.some(t => !Array.isArray(t?.functionDeclarations) || Object.keys(t).length !== 1)) {
-      patch.config = { ...config, tools: keep.length ? [{ functionDeclarations: keep }] : [] };
-    }
-  }
-  const context = body.context as { messages?: unknown } | undefined;
-  for (const [items, kind, key] of [[body.input, "additional_tools", "tools"], [context?.messages, "system", "toolsAdded"]] as const) {
-    if (!Array.isArray(items)) continue;
-    let updated;
-    for (const [index, item] of items.entries()) {
-      if ((key === "tools" ? item?.type : item?.role) !== kind) continue;
-      const keep = onlyBash(item[key]);
-      if (!keep) continue;
-      updated ??= items.slice();
-      updated[index] = { ...item, [key]: keep };
-    }
-    if (updated && key === "tools") patch.input = updated;
-    if (updated && key === "toolsAdded") patch.context = { ...context, messages: updated };
-  }
-  return Object.keys(patch).length ? { ...body, ...patch } : payload;
 }
 
 export function createShePiExtension(options: ShePiExtensionOptions = {}): ExtensionFactory {
@@ -505,7 +465,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     pi.on("before_provider_request", ({ payload }) => {
       if (!owner) return;
-      const outgoing = bashOnly(payload);
+      const outgoing = filterDeclarations(payload, name => name === "bash");
       trace?.request(outgoing);
       if (outgoing !== payload) return outgoing;
     });

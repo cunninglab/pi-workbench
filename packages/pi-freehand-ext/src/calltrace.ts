@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ShePiExtensionOptions } from "./index.ts";
+import { filterDeclarations } from "./provider.ts";
 import { hash } from "./transcript.ts";
 
 const safeHeader = /^(?:content-type|x-request-id|request-id|openai-processing-ms|openai-version|x-ratelimit-[\w-]+|retry-after)$/i;
@@ -141,42 +142,6 @@ function prune(base: string, current: string) {
   }
 }
 
-function toolName(tool: unknown): string | undefined {
-  if (!tool || typeof tool !== "object") return undefined;
-  const candidate = tool as { name?: unknown; function?: { name?: unknown }; toolSpec?: { name?: unknown } };
-  const name = candidate.function?.name ?? candidate.toolSpec?.name ?? candidate.name;
-  return typeof name === "string" ? name : undefined;
-}
-
-function declaredTools(body: Record<string, unknown>, list: unknown): string[] {
-  const names: string[] = [];
-  const collect = (arr: unknown) => {
-    if (!Array.isArray(arr)) return;
-    for (const tool of arr) {
-      const name = toolName(tool);
-      if (name && !names.includes(name)) names.push(name);
-    }
-  };
-  collect(body.tools);
-  const messages = (body.context as { messages?: unknown } | undefined)?.messages;
-  if (Array.isArray(messages)) {
-    for (const message of messages) if (message?.role === "system") collect(message.toolsAdded);
-  }
-  collect((body.toolConfig as { tools?: unknown } | undefined)?.tools);
-  const googleTools = (body.config as { tools?: unknown } | undefined)?.tools;
-  if (Array.isArray(googleTools)) {
-    for (const tool of googleTools) collect(tool?.functionDeclarations);
-  }
-  if (Array.isArray(list)) {
-    for (const item of list) {
-      if (item && typeof item === "object" && (item as { type?: unknown }).type === "additional_tools") {
-        collect((item as { tools?: unknown }).tools);
-      }
-    }
-  }
-  return names;
-}
-
 export class CallTrace {
   private readonly blobs: string;
   private readonly requests: string;
@@ -238,13 +203,17 @@ export class CallTrace {
       };
       const ts = Date.now();
       const body = sanitize(payload, true) as Record<string, unknown>;
+      const tools = new Set<string>();
+      filterDeclarations(body, name => {
+        if (typeof name === "string" && name) tools.add(name);
+        return true;
+      });
       const key = Array.isArray(body.messages) ? "messages" : "input";
       const list = body[key];
       const items = Array.isArray(list) ? list.map(put) : [];
       if (Array.isArray(list)) body[key] = "<items>";
-      const tools = declaredTools(body, list);
       const frame = put(body);
-      append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools,
+      append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools: [...tools],
         key: Array.isArray(list) ? key : undefined, items, frame }));
       this.pending = { ts };
     } catch { this.failed = true; }

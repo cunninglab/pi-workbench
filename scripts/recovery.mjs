@@ -21,7 +21,7 @@ const orchestrator = fileURLToPath(import.meta.url);
 const worker = fileURLToPath(new URL("./recovery-worker.mjs", import.meta.url));
 const selection = new RegExp(process.env.RECOVERY_CASE ?? "");
 const sources = [oldFile, newFile].flatMap(file => [
-  file, ...["bridge.ts", "transcript.ts", "calltrace.ts"].map(name => path.resolve(file, "..", name)),
+  ...fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".ts")).map(name => path.resolve(file, "..", name)),
   path.resolve(file, "../../../protocol/src/index.ts"),
 ]);
 fs.writeFileSync(path.join(output, "environment.json"), JSON.stringify({

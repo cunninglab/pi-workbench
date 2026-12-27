@@ -12,7 +12,7 @@ import { gzipSync } from "node:zlib";
 
 const { values } = parseArgs({ options: {
   sdk: { type: "string" }, baseline: { type: "string" }, candidate: { type: "string" },
-  out: { type: "string" }, runs: { type: "string", default: "5" },
+  out: { type: "string" }, scratch: { type: "string" }, runs: { type: "string", default: "5" },
   turns: { type: "string", default: "12" }, scenarios: { type: "string", default: "short,long,large,tools,tool-output,image,edits,trace" },
   profiles: { type: "boolean" }, bodies: { type: "boolean" }, variants: { type: "string", default: "native,baseline,candidate" },
 } });
@@ -22,6 +22,8 @@ const runs = Number(values.runs), turns = Number(values.turns);
 assert(Number.isInteger(runs) && runs > 0 && Number.isInteger(turns) && turns > 0);
 const out = path.resolve(values.out);
 const sdk = fs.realpathSync(values.sdk);
+const scratch = path.resolve(values.scratch ?? os.tmpdir());
+assert(fs.statSync(scratch).isDirectory(), "scratch must be an existing directory");
 const fullVariants = {
   native: undefined, baseline: fs.realpathSync(values.baseline), candidate: fs.realpathSync(values.candidate),
 };
@@ -65,14 +67,14 @@ fs.writeFileSync(path.join(out, "environment.json"), JSON.stringify({
   sdkVersion: JSON.parse(fs.readFileSync(path.join(path.dirname(sdk), "..", "package.json"), "utf8")).version,
   sdkIndexSHA256: sha(fs.readFileSync(sdk)), platform: os.platform(), arch: os.arch(), hostname: os.hostname(),
   release: os.release(), cpu: os.cpus()[0]?.model, nCPU: os.availableParallelism(), loadavg: os.loadavg(),
-  ram: os.totalmem(), sources: Object.fromEntries(Object.entries(fullVariants).filter(([, entry]) => entry)
+  ram: os.totalmem(), scratch, scratchFsType: fs.statfsSync(scratch).type, sources: Object.fromEntries(Object.entries(fullVariants).filter(([, entry]) => entry)
     .map(([variant, entry]) => [variant, { entry, sha256: digestExtension(entry) }])),
 }, null, 2));
 
 async function runSample(scenario, variant, repetition, trace = scenario === "trace") {
   plan = { scenario, bodies: [] };
   const tag = `${scenario}-${variant}-${repetition}`;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-bench-"));
+  const dir = fs.mkdtempSync(path.join(scratch, "shepi-bench-"));
   const config = { sdk, baseUrl, scenario, trace, dir, turns, extension: fullVariants[variant] };
   const args = [
     ...(values.profiles && repetition === 0 ? ["--cpu-prof", `--cpu-prof-dir=${out}`, `--cpu-prof-name=${tag}.cpuprofile`] : []),

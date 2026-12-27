@@ -1,22 +1,20 @@
-# Pi Workbench · local release · 2026-12-27
+# Pi Workbench · native Pi package · 2026-12-27
 
-## Active installation
+## Terminal release
 
-- Global Pi 1.12.0 now discovers Freehand and Sidechat from separate read-only packages under `~/.local/share/pi-workbench/releases/`. The old checkout link is out of discovery. The existing `pi-info` and `pstack` installs remain in place.
-- The enabled user unit `she-pi-hub.service` starts the packaged Session Hub on loopback. Web and the headless Freehand factory ship with it. The factory skips terminal and project extensions but keeps skills and project instructions. The service no longer runs from a checkout.
-- [Release and rollback](docs/releases.md) covers the Pi `packages` setting and `hub-release.env`. Verify the selected lock against its versioned SDK. Use an idle new terminal to pick up changed paths. Do not downgrade during repair.
-- Keep runtime names, user journals, bridge events and the service ID stable across the repository rename. The [ownership decision](docs/adr/0001-pi-workbench.md) records the licensed Sidechat snapshot and release boundaries.
+- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.0` to select the same release across machines. Use `pi list` to check the active source.
+- The [root manifest](package.json) selects only Freehand and Sidechat. [Upgrade and roll back](docs/releases.md) the pair together. Use `pi config` to disable Sidechat. Personal settings stay outside this repository.
+- [Migrate earlier installs](docs/releases.md#move-from-local-packages) before loading the Git package. Never select both the old local paths and the Git package. Keep the previous read-only artifacts for rollback.
+- The optional `she-pi-hub.service` stays on loopback with its own local release, Web client and Freehand factory. Terminal updates do not switch the service or its SDK. See the [ownership decision](docs/adr/0001-pi-workbench.md).
 
-## Local checks
+## Verification
 
-- Pi 1.11.0 and 1.12.0 passed strict TypeScript, `npm test` (125 tests each), and [packaged CLI and Hub checks](scripts/check-tui.py) with a synthetic loopback model. No physical model was used for these checks.
-- Both SDKs exercised old and new terminal owners, missing and duplicate providers, invalid drafts, adopted deletions, empty context, full-width answers and Sidechat rollback. The main wire declared Bash only. Sidechat declared no tools.
-- The [recovery matrix](docs/recovery.md) passed 103 scenarios and 351 loopback requests using the old `c821cbc` entry and packaged Freehand. The mutation checks detected all six deliberate changes.
-- Independent reviewers exercised the release from separate clones. A disposable systemd unit created a headless owner. The upgraded local service retained all three attached terminals, accepted a new Pi connection and served the authenticated Web client.
+- Run `npm run check:pi` with each [supported SDK](docs/freehand.md#upgrade-procedure). The package test adds an unrelated extension and checks that Pi loads exactly the two declared entries. The [CLI checks](scripts/check-tui.py) use a synthetic loopback provider.
+- On a fresh install confirm the main model receives only Bash. Sidechat must have no tools. The [recovery matrix](docs/recovery.md) covers runtime, journal and SDK changes. This release changes discovery only.
 
 ## Operating limits
 
-- Use one writer per session, trusted extensions and a physical model. After an edit, navigate the tree without a summary. Keep the Hub on loopback. [Traces](docs/io-evidence.md) can retain text after edits.
+- Use one writer per session, trusted extensions and a physical model. After an edit, navigate the tree without a summary. [Traces](docs/io-evidence.md) can retain text after edits.
 - Save side drafts and answers before an idle `/reload`. Wait for the new session indicator after `/new`. Resend only input explicitly rejected during a switch.
 - [Repair](docs/repair.md) blocks normal transport on invalid drafts. Preserve ambiguous drafts and journals. Never replay a command because a result is missing. Do not downgrade while repair is unresolved.
-- To reverse the first installation, preserve later settings edits. Existing local recovery records are under `~/.local/state/she-pi/rollbacks/`. Do not restore `@zenspc/pi-btw`.
+- Keep private rollback records under `~/.local/state/she-pi/rollbacks/`. Preserve later settings edits. Do not restore `@zenspc/pi-btw`.

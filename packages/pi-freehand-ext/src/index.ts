@@ -94,14 +94,7 @@ function sameTurnCut(projection: SessionProjection, branch: SessionEntry[], over
   }
 }
 
-const ownerChannel = "she-pi.freehand-ext.session-owner";
-const ownerKey = Symbol.for(ownerChannel);
-
-interface SessionOwner {
-  options: ShePiExtensionOptions;
-  start(ctx: ExtensionContext): Promise<void>;
-}
-type Manager = ExtensionContext["sessionManager"] & { [ownerKey]?: SessionOwner };
+const ownerChannel = "she-pi.freehand-ext.start";
 
 function toolText(result: { content?: { text?: string }[] }): string {
   return result.content?.map(block => block.text ?? "").join("") ?? "";
@@ -109,19 +102,14 @@ function toolText(result: { content?: { text?: string }[] }): string {
 
 export function createShePiExtension(options: ShePiExtensionOptions = {}): ExtensionFactory {
   return (pi) => {
-    // Pi loads file extensions before inline factories. Its synchronous, loader-local
-    // event bus lets the later factory configure the first without adding more hooks.
-    const registration = { options, claimed: false };
-    pi.events?.emit(ownerChannel, registration);
-    if (registration.claimed) return;
+    // Pi can discover factories multiple times before binding one set. Only
+    // a started instance may claim a session. Pi unsubscribes on invalidation.
+    let owner: ExtensionContext["sessionManager"] | undefined;
     pi.events?.on(ownerChannel, data => {
-      const other = data as typeof registration;
-      if (!other || typeof other !== "object") return;
-      registration.options = { ...other.options, ...registration.options };
-      other.claimed = true;
+      const query = data as { manager: ExtensionContext["sessionManager"]; options: ShePiExtensionOptions; claimed: boolean };
+      if (owner === query.manager) query.claimed = true;
+      query.options = { ...options, ...query.options };
     });
-    const owner: SessionOwner = { options: registration.options, start };
-    let active = false;
     let ready = false;
     let trace: CallTrace | undefined;
     let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
@@ -263,11 +251,11 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     pi.on("cache_warming_decision", () => {
-      if (active && pendingDraft()) return { action: "stop" };
+      if (owner && pendingDraft()) return { action: "stop" };
     });
 
     function resync(ctx: ExtensionContext) {
-      if (!active) return;
+      if (!owner) return;
       ready = false;
       const beforeLen = messages.length;
       const prior = readDraft();
@@ -277,7 +265,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", ({ preparation }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       if (pendingDraft()) return { cancel: true };
       const target = savedDraft(ctx.sessionManager.getBranch(preparation.targetId));
       if (target?.type === "custom") {
@@ -296,7 +284,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     pi.on("session_tree", (_, ctx) => resync(ctx));
     pi.on("session_before_compact", ({ reason, preparation, branchEntries, willRetry }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       if (pendingDraft()) return { cancel: true };
       if (!override) return;
       const projection = ctx.sessionManager.buildSessionProjection();
@@ -331,55 +319,43 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     pi.on("model_select", ({ model }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       pi.setActiveTools(["bash"]);
       status(ctx, !ctx.isIdle(), model);
     });
     pi.on("thinking_level_select", ({ level }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       pi.setActiveTools(["bash"]);
       status(ctx, !ctx.isIdle(), ctx.model, level);
     });
 
     pi.on("session_start", async (_, ctx) => {
-      const sm: Manager = ctx.sessionManager;
-      const current = sm[ownerKey];
-      if (current && current !== owner) {
-        if (Object.keys(registration.options).length) {
-          current.options = { ...current.options, ...registration.options };
-          await current.start(ctx);
-        }
-        return;
-      }
-      sm[ownerKey] = owner;
-      active = true;
-      owner.options = registration.options;
-      await start(ctx);
-    });
-
-    async function start(ctx: ExtensionContext) {
+      const query = { manager: ctx.sessionManager, options, claimed: false };
+      pi.events?.emit(ownerChannel, query);
+      if (query.claimed) return;
+      owner = ctx.sessionManager;
       ready = false;
-      const options = owner.options;
+      const settings = query.options;
       telemetry = new TurnTelemetry();
       pi.setActiveTools(["bash"]);
       await bridge?.close();
       const sm = ctx.sessionManager;
       const id = parseSessionId(sm.getSessionId());
-      trace = CallTrace.start(options, id);
-      const runtime = options.runtimeDir ?? path.dirname(resolveLiveSocketDir());
-      transcriptPath = options.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
+      trace = CallTrace.start(settings, id);
+      const runtime = settings.runtimeDir ?? path.dirname(resolveLiveSocketDir());
+      transcriptPath = settings.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
       reload(ctx, true);
       ready = true;
 
       bridge = undefined;
       const isolated = process.argv.includes("-p") || process.argv.includes("--print") || !sm.getSessionFile();
-      if (!(options.enableBridge ?? (process.env.SHE_PI_ENABLE_BRIDGE === "1" || !isolated))) return;
+      if (!(settings.enableBridge ?? (process.env.SHE_PI_ENABLE_BRIDGE === "1" || !isolated))) return;
       bridge = await startBridge({
-        runtimeDir: options.runtimeDir,
+        runtimeDir: settings.runtimeDir,
         getSession: () => ({
           id, cwd: ctx.cwd, name: sm.getSessionName() ?? id,
-          ownerKind: options.ownerKind ?? "tui-attached",
+          ownerKind: settings.ownerKind ?? "tui-attached",
           sessionFile: sm.getSessionFile() ?? "", transcriptPath,
           model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "", thinkingLevel: pi.getThinkingLevel(),
           isStreaming: !ctx.isIdle(), updatedAt: Date.now(), pid: process.pid,
@@ -403,10 +379,10 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           status(ctx);
         },
       });
-    }
+    });
 
     pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       if (ctx.model?.api === "pi-virtual") {
         ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
       }
@@ -416,7 +392,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     pi.on("context", ({ messages: raw }, ctx) => {
-      if (!active) return;
+      if (!owner) return;
       try {
         if (!ready) throw new Error("Unresolved draft publication");
         messages = stitch(raw, override);
@@ -446,7 +422,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     pi.on("before_provider_request", ({ payload }) => {
-      if (!active) return;
+      if (!owner) return;
       let outgoing = payload;
       if (payload && typeof payload === "object") {
         const record = payload as Record<string, unknown>;
@@ -472,7 +448,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (outgoing !== payload) return outgoing;
     });
     pi.on("after_provider_response", ({ status, headers }) => {
-      if (active) trace?.response(status, headers);
+      if (owner) trace?.response(status, headers);
     });
 
     pi.on("message_update", ({ message, assistantMessageEvent: event }) => {
@@ -482,7 +458,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
     });
     pi.on("message_end", ({ message }) => {
-      if (!active) return;
+      if (!owner) return;
       if (message.role === "system") {
         measurement = undefined;
         return;
@@ -525,10 +501,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     pi.on("agent_start", (_, ctx) => status(ctx, true));
     pi.on("agent_end", (_, ctx) => status(ctx, false));
-    pi.on("session_shutdown", async (_, ctx) => {
-      const sm: Manager = ctx.sessionManager;
-      if (sm[ownerKey] === owner) delete sm[ownerKey];
-      active = false;
+    pi.on("session_shutdown", async () => {
+      owner = undefined;
       trace = undefined;
       await bridge?.close();
       bridge = undefined;

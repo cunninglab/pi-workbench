@@ -541,8 +541,8 @@ test("M5 a moved or missing raw anchor never consumes a new prompt at the same a
   const old = user("old", 1), anchor = user("anchor", 2), next = user("NEXT", 3);
   const edited = user("edited", 1);
   const override = { ...capture([old, anchor]), messages: [edited] };
-  assert.deepEqual(stitch([anchor, next], override), [edited, next]);
-  assert.deepEqual(stitch([old, next], override), [edited, next]);
+  assert.throws(() => stitch([anchor, next], override), /boundary/);
+  assert.throws(() => stitch([old, next], override), /boundary/);
 });
 
 for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const) {

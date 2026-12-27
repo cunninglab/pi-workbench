@@ -142,23 +142,25 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       measurement = prompt && response?.type === "message" && response.message.role === "assistant"
         ? { prompt, response: identity(response.message) } : undefined;
       const saved = savedDraft(branch);
-      override = saved?.type === "custom" ? saved.data as Transcript : undefined;
-      if (override) {
-        try {
-          override = { ...override, messages: validateAndNormalizeTranscript(override.messages, ctx.cwd, "saved") };
-        } catch {
-          invalidOverride = true;
-          override = { ...override, messages: [] };
-        }
-      }
       const projection = sm.buildSessionProjection();
       const raw = projection.messages.filter(visible);
-      if (saved?.type === "custom" && override && !override.fingerprint) {
-        // M1 stored the edit at the request boundary. Recover its anchor from
-        // the preceding projected entries, never from the new request's length.
-        const index = projection.entries.findIndex(e => e.sourceEntry.id === saved.id);
-        const prefix = projection.entries.slice(0, Math.max(0, index)).flatMap(e => e.messages).filter(visible);
-        override = { ...capture(prefix), messages: override.messages };
+      // Pi can omit or replace an earlier row. Its projected journal entry
+      // still marks the cut, even when timestamps collide or go backwards.
+      function boundary(id: string) {
+        const index = projection.entries.findIndex(e => e.sourceEntry.id === id);
+        if (index < 0) throw new Error("Missing draft boundary");
+        return capture(projection.entries.slice(0, index).flatMap(e => e.messages).filter(visible));
+      }
+      override = undefined;
+      if (saved?.type === "custom") {
+        const anchor = boundary(saved.id);
+        try {
+          const rows = validateAndNormalizeTranscript((saved.data as Transcript).messages, ctx.cwd, "saved");
+          override = { ...anchor, messages: rows };
+        } catch {
+          invalidOverride = true;
+          override = { ...anchor, messages: [] };
+        }
       }
       messages = stitch(raw, override);
       cursor = capture(raw);
@@ -170,7 +172,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         ctx.ui.notify("Invalid saved draft. Replace the entire view through session open, including any results to keep.", "error");
         return;
       }
-      if (!sm.getSessionFile()) return;
+      if (!branch.length && !sm.getSessionFile()) return;
 
       // A draft file belongs to a session, not a single branch of its journal.
       const history = sm.getEntries();
@@ -185,23 +187,24 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
         receipt.customType === publishedType && receipt.data === point?.written;
       const disk = fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? diskSnapshot() : undefined;
-      if (!reset && complete && point && disk) {
-        cursor = published = point;
+      if (!reset && complete && entry && point && disk) {
+        cursor = boundary(entry.id);
+        published = point;
         return;
       }
       if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
         throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }
-      publish(ctx, cursor, disk?.generation);
+      publish(cursor, disk?.generation);
     }
 
     function diskSnapshot() {
       const stat = fs.lstatSync(transcriptPath, { bigint: true });
       if (!stat.isFile()) throw new Error("Expected a transcript file");
-      const text = fs.readFileSync(transcriptPath, "utf8");
-      const digest = hash(text);
+      const bytes = fs.readFileSync(transcriptPath);
+      const digest = hash(bytes);
       const generation = hash(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${digest}`);
-      return { text, digest, generation };
+      return { bytes, digest, generation };
     }
 
     function readDraft() {
@@ -212,7 +215,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       return { ...disk, changed };
     }
 
-    function publish(ctx: ExtensionContext, next: Anchor, consumed?: string, edited?: Transcript["messages"], prompt?: string) {
+    function publish(next: Anchor, consumed?: string, edited?: Transcript["messages"], prompt?: string) {
       ready = false;
       const view = edited ?? messages;
       const text = JSON.stringify(view, null, 2);
@@ -227,19 +230,20 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           pi.appendEntry(overrideType, draft);
           override = draft;
           invalidOverride = false;
-        } else if (ctx.sessionManager.getSessionFile()) {
+        } else {
           pi.appendEntry(cursorType, point);
         }
         cursor = published = point;
         fs.renameSync(temp, transcriptPath);
-        if (ctx.sessionManager.getSessionFile()) pi.appendEntry(publishedType, point.written);
+        pi.appendEntry(publishedType, point.written);
         ready = true;
-      } finally {
+      } catch (error) {
         fs.rmSync(temp, { force: true });
+        throw error;
       }
       if (edited) {
         const beforeLen = messages.length;
-        messages = edited;
+        messages = edited.slice();
         trace?.edit("adopted", beforeLen, messages.length);
         bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages });
       }
@@ -261,7 +265,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const prior = readDraft();
       reload(ctx);
       if (invalidOverride) throw new Error("Cannot publish invalid branch draft");
-      publish(ctx, cursor, prior?.generation);
+      publish(cursor, prior?.generation);
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", ({ preparation }, ctx) => {
@@ -289,14 +293,15 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!override) return;
       const projection = ctx.sessionManager.buildSessionProjection();
       const raw = projection.messages.filter(visible);
-      const effective = stitch(raw, override);
+      let suffix: AgentMessage[];
+      try { suffix = tail(raw, override); } catch { return { cancel: true }; }
+      const effective = [...override.messages, ...recoveredTail(suffix)];
       const tokens = Math.ceil(JSON.stringify(effective).length / 4);
       if (reason === "threshold" && tokens < (ctx.model?.contextWindow ?? 0) - preparation.settings.reserveTokens) {
         return { cancel: true };
       }
       // Only retain raw turns known to follow the edit. Pi will project the
       // summary followed by this untouched suffix, including any retry prompt.
-      const suffix = tail(raw, override);
       const cut = suffix.findLastIndex(m => m.role === "user");
       const first = suffix[cut];
       const kept = first && branchEntries.findLast(e => e.type === "message" && identity(e.message) === identity(first));
@@ -399,12 +404,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         const disk = readDraft();
         let edited: Transcript["messages"] | undefined;
         if (disk?.changed) {
-          const rows = parseTranscript(disk.text).concat(recoveredTail(tail(raw, cursor)));
+          const rows = parseTranscript(new TextDecoder("utf-8", { fatal: true }).decode(disk.bytes)).concat(recoveredTail(tail(raw, cursor)));
           const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
           if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
         }
         const prompt = hash(ctx.getSystemPrompt());
-        publish(ctx, capture(raw), disk?.generation, edited, prompt);
+        publish(capture(raw), disk?.generation, edited, prompt);
         const match = ctx.model && measurement?.prompt === prompt
           ? { model: ctx.model, response: measurement.response } : undefined;
         const wire = sdkMessages(messages, match, override);
@@ -472,7 +477,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           telemetry.record(message.usage);
         }
       }
-      messages = [...messages, message];
+      messages.push(message);
       if (!bridge) return;
       const content = "content" in message ? message.content : [];
       bridge.emit({ kind: "message_sealed", messageId: String(message.timestamp),
@@ -494,6 +499,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     pi.on("tool_execution_end", ({ toolCallId, isError, result }) => {
       toolOutput.delete(toolCallId);
+      if (!bridge) return;
       const text = toolText(result);
       bridge?.emit({ kind: "tool_end", toolCallId, isError, exitCode: result.details?.exitCode ?? null,
         totalLines: result.details?.truncation?.totalLines ?? (text ? text.trimEnd().split("\n").length : 0),

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash as digest } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -30,12 +30,11 @@ export function capture(raw: AgentMessage[]): Anchor {
 
 export function tail(raw: AgentMessage[], anchor: Anchor) {
   const index = anchor.syncedRawCount - 1;
-  if (!anchor.fingerprint) return raw;
-  if (raw[index] && identity(raw[index]) === anchor.fingerprint) return raw.slice(index + 1);
-  const found = raw.findLastIndex(m => identity(m) === anchor.fingerprint);
-  if (found >= 0) return raw.slice(found + 1);
-  return raw.filter(m => (m.role !== "compactionSummary" && m.timestamp > (anchor.timestamp ?? 0)) ||
-    (m.role === "user" && m.timestamp === anchor.timestamp));
+  if (!anchor.syncedRawCount) return raw;
+  if (!raw[index] || identity(raw[index]) !== anchor.fingerprint) {
+    throw new Error("Draft boundary changed. Reload to reconcile with the Pi journal.");
+  }
+  return raw.slice(index + 1);
 }
 
 // Pi 1.12 synthesizes missing results during provider conversion. A recovered native
@@ -97,8 +96,8 @@ export function sdkMessages(messages: ViewMessage[], match?: { model: Model<Api>
   });
 }
 
-export function hash(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
+export function hash(text: string | Buffer): string {
+  return digest("sha256", text);
 }
 
 export function parseTranscript(text: string): unknown[] {
@@ -120,7 +119,9 @@ export class TurnTelemetry {
   private output = 0;
   private cache = 0;
   private cost = 0;
-  private lines = new Map<string, string>();
+  // Most rows on resume have never been decorated in this run. Timestamp
+  // is only an index. Check full identity even for simultaneous messages.
+  private lines = new Map<number, Map<string, string>>();
 
   record(usage: Usage) {
     this.turns++;
@@ -135,18 +136,20 @@ export class TurnTelemetry {
   render(messages: AgentMessage[], contextWindow?: number): AgentMessage[] {
     const last = messages.at(-1);
     if (last && (last.role === "user" || last.role === "toolResult")) {
+      const lines = this.lines.get(last.timestamp) ?? new Map<string, string>();
+      this.lines.set(last.timestamp, lines);
       const key = identity(last);
-      if (!this.lines.has(key)) {
+      if (!lines.has(key)) {
         const previousInput = this.lastInput === undefined ? "unavailable" : `${this.lastInput} tok`;
         const window = contextWindow ? `${contextWindow} tok` : "unavailable";
         const elapsed = Math.floor((Date.now() - this.started) / 1000);
-        this.lines.set(key, `[turn ${this.turns + 1} | last request input ${previousInput} | current model window ${window}` +
+        lines.set(key, `[turn ${this.turns + 1} | last request input ${previousInput} | current model window ${window}` +
           ` | total in/out/cache ${this.input}/${this.output}/${this.cache} $${this.cost.toFixed(4)} | elapsed ${elapsed}s]`);
       }
     }
     return messages.map((m): AgentMessage => {
       if (m.role !== "user" && m.role !== "toolResult") return m;
-      const line = this.lines.get(identity(m));
+      const line = this.lines.get(m.timestamp)?.get(identity(m));
       if (!line) return m;
       if (typeof m.content === "string") return { ...m, role: "user", content: m.content + "\n" + line };
       const content = [...m.content];
@@ -200,6 +203,10 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
         pending.get(item.toolCallId) !== item.toolName || !pending.delete(item.toolCallId))) {
       throw new Error(`unpaired toolResult at message ${index}`);
     }
+    if (((item.role === "branchSummary" || item.role === "compactionSummary") && typeof item.summary !== "string") ||
+        (item.role === "bashExecution" && (typeof item.command !== "string" || typeof item.output !== "string"))) {
+      throw new Error(`Invalid ${item.role} at message ${index}`);
+    }
     const userContent = item.role === "user" || item.role === "custom";
     if (!Array.isArray(item.content)) {
       if (item.role === "assistant" || item.role === "toolResult" ||
@@ -232,7 +239,7 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
       }
       if (block.type === "toolCall") {
         if (item.role !== "assistant" || item.stopReason === "error" || item.stopReason === "aborted" ||
-            typeof block.name !== "string" || !block.name || typeof block.id !== "string" ||
+            !record(block.arguments) || typeof block.name !== "string" || !block.name || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {
           throw new Error(`unpaired or duplicate toolCall at message ${index}`);
         }

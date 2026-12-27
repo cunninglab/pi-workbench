@@ -1395,7 +1395,7 @@ test("In-memory Pi reload must consume the pending edit exactly once", async t =
   assert.doesNotMatch(body, /REMOVE/);
 });
 
-for (const api of ["google-generative-ai", "anthropic-messages", "openai-responses", "openai-completions"]) {
+for (const api of ["pi-messages", "google-generative-ai", "anthropic-messages", "openai-responses", "openai-completions"]) {
   test(`Only Bash reaches ${api} after an earlier plugin adds a tool`, async t => {
     const { cwd, sm, mock, modelRuntime } = await draftSession(t, [{ reject: true }]);
     const agentDir = path.join(cwd, "agent");
@@ -1407,7 +1407,7 @@ for (const api of ["google-generative-ai", "anthropic-messages", "openai-respons
       extensionFactories: [
         (pi: ExtensionAPI) => pi.on("before_provider_request", ({ payload }) => {
           const p = payload as any;
-          const tools = p.config?.tools?.[0]?.functionDeclarations ?? p.tools;
+          const tools = p.context?.messages?.[0]?.toolsAdded ?? p.config?.tools?.[0]?.functionDeclarations ?? p.tools;
           const extra = structuredClone(tools[0]);
           (extra.function ?? extra).name = "unexpected";
           tools.push(extra);
@@ -1424,7 +1424,16 @@ for (const api of ["google-generative-ai", "anthropic-messages", "openai-respons
     assert.ok(injected, session.messages.at(-1)?.errorMessage);
     assert.equal(mock.captured.length, 1, session.messages.at(-1)?.errorMessage);
     const wire = mock.captured[0]!.body;
-    const tools = wire.tools.flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
+    const tools = (wire.context?.messages?.[0]?.toolsAdded ?? wire.tools).flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
     assert.deepEqual(tools.map((tool: any) => tool.name), ["bash"]);
   });
 }
+
+test("Bedrock ConverseStream retains only the Bash tool specification", async t => {
+  const { sm, open } = await draftSession(t, [{ text: "done" }]);
+  const session = await open(sm);
+  const bash = { toolSpec: { name: "bash" } };
+  const payload = { toolConfig: { tools: [bash, { toolSpec: { name: "read" } }] } };
+  const wire = await session.extensionRunner.emitBeforeProviderRequest(payload);
+  assert.deepEqual(wire.toolConfig.tools, [bash]);
+});

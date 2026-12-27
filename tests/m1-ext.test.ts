@@ -1335,3 +1335,50 @@ test("Freehand binds once after repeated discovery, inline registration, reload 
     session.dispose();
   }
 });
+
+for (const pending of [false, true]) {
+  test(`Native omission at a draft boundary does not resurrect deleted input (pending=${pending})`, async t => {
+    const { mock, cwd, sm, open, transcriptPath } = await draftSession(t, [{ text: "reply" }]);
+    // Imported logs and rapid messages can share a timestamp. An older row
+    // may even be dated later than the anchor.
+    sm.appendMessage({ role: "user", content: "REMOVED", timestamp: Date.now() + 60000 });
+    const session = await open(sm);
+    await session.prompt("ANCHOR");
+    fs.writeFileSync(transcriptPath, '[{"role":"user","content":"CLEAN","timestamp":1}]');
+    if (!pending) await session.prompt("COMMITTED");
+    const boundary = sm.getBranch().findLast(e => e.type === "message" && e.message.role === "user")!;
+    sm.appendContextEdit(boundary.id, null);
+    sm.appendMessage({ role: "user", content: "LATE", timestamp: 1 });
+    session.dispose();
+    const resumed = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+    await resumed.prompt("NEXT");
+    const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.doesNotMatch(wire, /REMOVED/);
+    assert.match(wire, /CLEAN.*LATE.*NEXT/);
+    assert.equal(wire.match(/LATE/g)?.length, 1);
+  });
+}
+
+test("Malformed UTF-8 cannot be adopted through lossy decoding", async t => {
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [{ text: "reply" }]);
+  const session = await open(sm);
+  await session.prompt("OLD");
+  fs.writeFileSync(transcriptPath, Buffer.from('[{"role":"user","content":"\xff"}]', "latin1"));
+  await session.prompt("blocked");
+  assert.equal(mock.captured.length, 1);
+  assert.ok(fs.readFileSync(transcriptPath).includes(255));
+});
+
+test("A malformed assistant call cannot become an unusable journal override", async t => {
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [
+    { toolCall: { id: "only", name: "bash", arguments: { command: "echo X" } } }, { text: "done" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("OLD");
+  const rows = JSON.parse(fs.readFileSync(transcriptPath, "utf8"));
+  rows[1].content.find((b: any) => b.type === "toolCall").arguments = null;
+  fs.writeFileSync(transcriptPath, JSON.stringify(rows));
+  await session.prompt("blocked");
+  assert.equal(mock.captured.length, 2);
+  assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
+});

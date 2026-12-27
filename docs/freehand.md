@@ -174,11 +174,11 @@ directory containing `short-*-0.json.gz`) to reproduce these observations.
 ## Integration and falsification
 
 The isolated worktree used `npm ci --ignore-scripts`. Both version-specific
-checks passed on production tree `b7b2ffa` using TypeScript 5.9.3.
-Each ran 96 tests, zero skipped, including Chromium desktop, mobile,
+checks passed on candidate runtime `d431f63` using TypeScript 5.9.3.
+Each ran 100 tests, zero skipped, including Chromium desktop, mobile,
 10,000-line output, Hub authentication, headless, streaming, transport,
 compaction, branch and Bridge cases. Each bundled CLI test captured four
-requests. Logs are `b7b2ffa/dev-1.11.0.log` and `b7b2ffa/dev-1.12.0.log`. An early
+requests. Logs are `d431f63/verified-1.11.0.log` and `d431f63/verified-1.12.0.log`. An early
 PTY driver observed EIO just before the process exit status was available.
 It now waits for exit on that path and still requires successful exit and
 socket removal.
@@ -189,7 +189,7 @@ and fresh SDK opens. A real aborted Bash process wrote its effect once.
 After reopen the provider saw one matching call and result. Four isolated
 mutants disabled native edit detection, ignored draft bytes, skipped
 publication confirmation or allowed warming of a dirty file. A different
-behavioral test failed for each. See `b7b2ffa/mutate.sh`, `b7b2ffa/mutants` and
+behavioral test failed for each. See `d431f63/mutate.sh`, `d431f63/mutants` and
 `mutant-*.log`. The warming test exercises Pi's decision dispatch. It does
 not wait for a remote cache to expire.
 
@@ -208,19 +208,32 @@ The five HTTP adapters above use a deliberate HTTP 400 after capturing
 the JSON. Tests include both Anthropic spelling paths. Pi's Anthropic
 OAuth formatting converts the registered `bash` to `Bash` and converts
 it back on receipt. The old filter removed the only tool. The candidate
-recognizes this spelling only for that API when Pi supplies an OAuth beta
-marker and a top-level `Bash` definition. An independent local SSE probe
+recognizes this spelling only for that API when Pi prepends its Claude
+Code identity block and emits a top-level `Bash` definition. Inferring it
+from the beta flags failed on a custom `anthropic-beta` header and left
+an empty list. A change to Pi's identity text should trip the OAuth
+fixtures. They cover default and custom betas and an earlier plugin
+prepending the opposite spelling. An independent local SSE probe
 confirmed the return path on both SDKs with a synthetic marker, one real
 Bash effect and a paired result on the second request. See
-`reviewer-integration/README.md` in the evidence directory. Custom beta
-overrides, real OAuth and service-side policy were not tested. Bedrock
+`reviewer-integration/README.md` for the probe and `d431f63/review*.log`
+for the final independent runs. Real OAuth and service-side policy were
+not tested. Bedrock
 coverage stops at Pi's pre-serialization object and trace bytes.
 Recovery and performance used streamed Chat Completions on loopback.
+
+The same review found that malformed signatures could pass local
+validation. Pi's public thinking, text and tool-call signatures are optional
+strings. Each non-string fixture reached a third request on the old code.
+The new gate rejects it before committing an override, blocks compaction
+and permits explicit repair. Strings remain opaque. A malformed string
+can still be rejected by a particular adapter. Preserve provider metadata
+when editing. See `red-review`, `red-signatures` and the two green logs.
 
 An earlier independent review reproduced a torn log followed by another
 write, a lost user row after native omissions and a lost row during
 compaction. All three have regression tests. Replaying the reviewer's
-independent `b7b2ffa/probe.mjs` on both SDKs found the new user in the
+independent `d431f63/probe.mjs` on both SDKs found the new user in the
 actual request in both cases. A separate exploratory duplicate-loader
 probe stalled with an unisolated setup. It produced no result. The
 isolated SDK test and CLI checks above are the evidence for loader behavior.

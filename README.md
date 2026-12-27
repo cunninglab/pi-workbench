@@ -28,6 +28,8 @@ Use one live Pi owner per session. Edit its current file between requests, not d
 startup or shutdown. Finish the edit before Bash returns, preferably with a single rename.
 Pi reads the file at a request boundary. Two processes writing the same file do **not** merge.
 Edits to top-level assistant `usage` have no effect. The original Pi journal owns the receipts.
+Preserve provider signature strings when editing. A malformed signature can fail adapter
+conversion even when the local JSON is valid. Repair the draft before continuing.
 A content edit replaces the working prefix, including responses to the old context that arrived
 during editing. Pi estimates the new prefix until it has a measurement for it. Estimates can be wrong.
 

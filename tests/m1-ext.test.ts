@@ -1382,3 +1382,15 @@ test("A malformed assistant call cannot become an unusable journal override", as
   assert.equal(mock.captured.length, 2);
   assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
 });
+
+test("In-memory Pi reload must consume the pending edit exactly once", async t => {
+  const { mock, cwd, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }]);
+  const session = await open(SessionManager.inMemory(cwd));
+  await session.prompt("REMOVE");
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"PRUNED","timestamp":1}]');
+  await session.reload();
+  await session.prompt("RESUME");
+  const body = JSON.stringify(mock.captured[1]?.body.messages);
+  assert.match(body, /PRUNED.*ANSWER.*RESUME/);
+  assert.doesNotMatch(body, /REMOVE/);
+});

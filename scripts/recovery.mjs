@@ -241,11 +241,26 @@ try {
       const omission = snapshot(dir, "split").entries.filter(row => row.type === "context_edit");
       assert.deepEqual(omission.map(row => [row.targetId, row.replacement]), [[assistant.id, null]]);
       assert.equal(requests.length, 2);
-      await run(dir, from, newFile, "restore");
-      snapshot(dir, "after");
-      assert.ok(!fs.existsSync(path.join(dir, "effect")));
+      await run(dir, from, newFile, "blocked");
+      snapshot(dir, "blocked");
       assert.equal(requests.length, 2, "do not send an orphaned Bash result");
-      assert.match(fs.readFileSync(path.join(dir, "restore.log"), "utf8"), /tool result|draft recovery blocked/i);
+      assert.match(fs.readFileSync(path.join(dir, "blocked.log"), "utf8"), /tool result/i);
+      await run(dir, from, newFile, "repair-native");
+      const repaired = snapshot(dir, "after").entries;
+      assert.ok(repaired.some(row => row.id === result.id), "preserve the native journal");
+      assert.equal(requests.length, 3);
+      await run(dir, from, newFile, "verify-native");
+      snapshot(dir, "verified");
+      assert.equal(requests.length, 4);
+      for (const body of requests.slice(2)) {
+        assert.deepEqual(body.tools.map(tool => tool.function.name), ["bash"]);
+        assert.ok(body.messages.some(row => userSaid(row, "REPAIRED_VIEW")));
+        assert.ok(body.messages.some(row => userSaid(row, "RESUME_ME")));
+        assert.ok(!body.messages.some(row => row.role === "tool" || row.tool_calls?.length));
+        assert.doesNotMatch(JSON.stringify(body.messages), /REMOVE_ME|OLD_REPLY/);
+      }
+      assert.ok(requests.at(-1).messages.some(row => userSaid(row, "VERIFY_REPAIRED")));
+      assert.ok(!fs.existsSync(path.join(dir, "effect")));
     });
     await scenario(`${i}-${from.version}_reload_old-new`, async dir => {
       await run(dir, from, oldFile, "reload", "none", newFile);

@@ -46,6 +46,7 @@ because the draft generation includes filesystem metadata.
 | After confirmation append | Pi uses the confirmed draft when reopening. |
 | Partial append of result, override or confirmation | Pi can continue from complete entries and an intact draft. A missing tool result follows the unknown-outcome rule. |
 | Changed file between append and reopening | The first reopen sends zero requests and gives a recoverable diagnostic. Moving the conflicting draft aside allows recovery from the journal. |
+| Interruption between native omissions during Pi length recovery | The first reopen sends zero requests and reports the unpaired tool result. An explicit whole-view draft replacement after opening permits a paired request and preserves the native journal. Bash never runs. |
 | Idle SDK reload with a pending edit | Reload leaves the draft and journal bytes intact. The following request reflects the pending edit and retains the earlier committed reply. |
 
 The worker wraps the filesystem calls in the child process and uses
@@ -64,7 +65,14 @@ without an extension upgrade. Downgrades are outside the matrix.
 ## Evidence and scope
 
 Each scenario retains the raw request bodies, child logs, cut marker, Bash
-effect, and pre- and post-recovery journal and transcript copies. The
+effect when present, and pre- and post-recovery journal and transcript copies.
+The `native-split` case first kills Pi after a truncated call produces a
+synthetic failure result. On the next start it kills Pi after length recovery
+logs omission of the assistant message. The baseline then sent a tool result
+without a matching call. The candidate must stop locally and accept an
+explicit replacement through session open. The final request contains the
+repaired view and the resume prompt, and the journal retains the original
+result for inspection. The
 `summary.json` lists individual outcomes and request counts. All data in this
 gate is synthetic.
 

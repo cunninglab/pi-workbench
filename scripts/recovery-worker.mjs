@@ -126,7 +126,13 @@ try {
     await session.reload();
     assert.deepEqual([transcriptPath, manager.getSessionFile()].map(file => fs.readFileSync(file, "utf8")), before);
   }
-  if (!opening || phase === "reload") await session.prompt(phase === "blocked" ? "BLOCKED_ATTEMPT" : "RESUME_ME");
+  if (phase === "repair-native") {
+    fs.writeFileSync(transcriptPath, '[{"role":"user","content":"REPAIRED_VIEW","timestamp":1}]');
+  }
+  if (!opening || phase === "reload") {
+    const prompt = { blocked: "BLOCKED_ATTEMPT", "verify-native": "VERIFY_REPAIRED" }[phase] ?? "RESUME_ME";
+    await session.prompt(prompt);
+  }
   console.log(JSON.stringify(session.messages.at(-1)));
 } finally {
   session.dispose();

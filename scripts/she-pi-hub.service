@@ -1,4 +1,3 @@
-# User unit for a verified release. See docs/releases.md before installing.
 [Unit]
 Description=Pi Workbench Session Hub (loopback HTTP and SSE)
 After=network.target

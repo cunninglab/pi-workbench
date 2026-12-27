@@ -1303,3 +1303,35 @@ test("M1 invalid legacy target with a branch summary permits only an explicit po
   assert.doesNotMatch(wire, /SIBLING_ONLY|OLD_ROOT|OLD_SUMMARY|image\/png/);
   assert.match(wire, /FULL_REPAIR.*NOT_READY.*RESUME/);
 });
+
+test("Freehand binds once after repeated discovery, inline registration, reload and SDK reuse", async t => {
+  const { mock, cwd, sm, modelRuntime, transcriptPath } = await draftSession(t, [{ text: "answer" }]);
+  const agentDir = path.join(cwd, "agent");
+  fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
+  const file = path.resolve("packages/pi-freehand-ext/src/index.ts");
+  fs.symlinkSync(file, path.join(agentDir, "extensions/freehand.ts"));
+  const settingsManager = SettingsManager.inMemory();
+  const options = { transcriptPath, runtimeDir: cwd, enableBridge: false };
+  for (const passes of [2, 1]) {
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager,
+      additionalExtensionPaths: [file], extensionFactories: [createShePiExtension(options), createShePiExtension()] });
+    for (let i = 0; i < passes; ++i) await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
+      model: makeMockModel(mock.url), resourceLoader, sessionManager: sm });
+    const errors: unknown[] = [];
+    await session.bindExtensions({ onError: (err: unknown) => errors.push(err) });
+    for (const reload of [false, true]) {
+      if (reload) await session.reload();
+      assert.deepEqual(errors, []);
+      await session.prompt("probe");
+      const wire = mock.captured.at(-1)!.body;
+      assert.deepEqual(wire.tools.map((x: any) => x.function.name), ["bash"]);
+      assert.ok(wire.messages[0].content.includes(transcriptPath));
+      assert.equal(sm.getBranch().filter(e => e.type === "custom" && e.customType === "she_pi_draft_published").length,
+        mock.captured.length);
+      fs.writeFileSync(transcriptPath, '[{"role":"user","content":"PRUNED","timestamp":1}]');
+      if (mock.captured.length > 1) assert.match(JSON.stringify(wire.messages), /PRUNED/);
+    }
+    session.dispose();
+  }
+});

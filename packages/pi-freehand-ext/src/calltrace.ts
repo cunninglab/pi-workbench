@@ -59,10 +59,14 @@ function checkFile(file: string, create: boolean) {
   }
 }
 
-function append(file: string, line: string) {
+function openAppend(file: string) {
   directory(path.dirname(file), false);
   checkFile(file, false);
-  const fd = fs.openSync(file, fs.constants.O_APPEND | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+  return fs.openSync(file, fs.constants.O_APPEND | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW);
+}
+
+function append(file: string, line: string) {
+  const fd = openAppend(file);
   try {
     fs.writeFileSync(fd, line + "\n");
   } finally {
@@ -104,7 +108,6 @@ function* linePrefixes(file: string) {
   } finally {
     fs.closeSync(fd);
   }
-
 }
 
 const files = ["blobs.jsonl", "requests.jsonl"];
@@ -207,33 +210,37 @@ export class CallTrace {
     }
   }
 
-  private put(value: unknown, batch: Map<string, string>): string {
-    const json = JSON.stringify(value);
-    const h = hash(json);
-    if (!this.seen.has(h) && !batch.has(h)) batch.set(h, `{"h":"${h}","v":${json}}`);
-    return h;
-  }
-
   request(payload: unknown) {
     this.pending = undefined;
+    let blobs: number | undefined;
     try {
+      const put = (value: unknown) => {
+        const json = JSON.stringify(value);
+        const h = hash(json);
+        if (!this.seen.has(h)) {
+          blobs ??= openAppend(this.blobs);
+          fs.writeFileSync(blobs, `{"h":"${h}","v":${json}}\n`);
+          this.seen.add(h);
+        }
+        return h;
+      };
       const ts = Date.now();
       const body = sanitize(payload, true) as Record<string, unknown>;
       const key = Array.isArray(body.messages) ? "messages" : "input";
       const list = body[key];
-      const batch = new Map<string, string>();
-      const items = Array.isArray(list) ? list.map(item => this.put(item, batch)) : [];
+      const items = Array.isArray(list) ? list.map(put) : [];
       if (Array.isArray(list)) body[key] = "<items>";
       const tools = declaredTools(body, list);
-      const frame = this.put(body, batch);
-      for (const [hash, line] of batch) {
-        append(this.blobs, line);
-        this.seen.add(hash);
-      }
+      const frame = put(body);
       append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools,
         key: Array.isArray(list) ? key : undefined, items, frame }));
       this.pending = { ts };
     } catch { /* Tracing must never interrupt a turn. */ }
+    finally {
+      if (blobs !== undefined) {
+        try { fs.closeSync(blobs); } catch { /* Best effort. */ }
+      }
+    }
   }
 
   response(status: number, headers: Record<string, string>) {

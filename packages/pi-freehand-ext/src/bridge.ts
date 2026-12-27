@@ -82,6 +82,7 @@ export async function startBridge(options: BridgeOptions): Promise<{
     if (client.writableNeedDrain &&
         client.writableLength + Buffer.byteLength(line) > maxQueuedBytes) {
       // Dropping deltas corrupts the view. Reconnection starts from a snapshot.
+      clients.delete(client);
       client.destroy();
       return;
     }

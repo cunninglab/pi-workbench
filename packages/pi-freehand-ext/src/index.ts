@@ -43,6 +43,30 @@ function visible(message: ViewMessage) {
   return message.role !== "system";
 }
 
+// A native edit can move the last visible row or replace it with identical
+// bytes. Only the projected marker identifies which side owns that row.
+function projectedCut(projection: SessionProjection, isCut: (entry: SessionEntry) => boolean) {
+  const index = projection.entries.findLastIndex(e => isCut(e.sourceEntry));
+  if (index < 0) throw new Error("Missing draft boundary");
+  return capture(projection.entries.slice(0, index).flatMap(e => e.messages).filter(visible));
+}
+
+function isOverride(e: SessionEntry) {
+  return e.type === "custom" && e.customType === overrideType;
+}
+
+// Ordinary appends cannot change either cut. Walk only the entries since
+// the last publication, rebuilding the projection after a native edit.
+function editedSincePublish(sm: ExtensionContext["sessionManager"]) {
+  let entry = sm.getLeafEntry();
+  while (entry) {
+    if (entry.type === "custom" && entry.customType === publishedType) return false;
+    if (entry.type === "context_edit") return true;
+    entry = entry.parentId ? sm.getEntry(entry.parentId) : undefined;
+  }
+  return true;
+}
+
 function completeAssistantSuffix(messages: AgentMessage[], willRetry: boolean) {
   if (willRetry && messages.at(-1)?.role !== "toolResult") return false;
   const pending = new Map<string, string>();
@@ -174,7 +198,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const branch = sm.getBranch();
       // Forced prompts are not journaled by Pi. Match the receipt to the
       // request, not to a later attempt that might have failed.
-      const measured = branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary" ||
+      const measured = branch.findLastIndex(e => e.type === "context_edit" || e.type === "compaction" || e.type === "branch_summary" ||
         (e.type === "message" && (e.message.role === "system" || (e.message.role === "assistant" &&
           e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && e.message.usage.totalTokens > 0))));
       const response = branch[measured];
@@ -185,16 +209,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const saved = savedDraft(branch);
       const projection = sm.buildSessionProjection();
       const raw = projection.messages.filter(visible);
-      // Pi can omit or replace an earlier row. Its projected journal entry
-      // still marks the cut, even when timestamps collide or go backwards.
-      function boundary(id: string) {
-        const index = projection.entries.findIndex(e => e.sourceEntry.id === id);
-        if (index < 0) throw new Error("Missing draft boundary");
-        return capture(projection.entries.slice(0, index).flatMap(e => e.messages).filter(visible));
-      }
       override = undefined;
       if (saved?.type === "custom") {
-        const anchor = boundary(saved.id);
+        const anchor = projectedCut(projection, isOverride);
         try {
           const rows = validateAndNormalizeTranscript((saved.data as Transcript).messages, ctx.cwd, "saved");
           override = { ...anchor, messages: rows };
@@ -203,14 +220,20 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           override = { ...anchor, messages: [] };
         }
       }
-      messages = stitch(raw, override);
+      try {
+        messages = stitch(raw, override);
+      } catch {
+        // Pi can stop between omission of a truncated call and its result.
+        messages = [];
+        invalidOverride = true;
+      }
       cursor = capture(raw);
       if (!reopening) return;
       if (invalidOverride) {
         // Neither a branch change nor a publication proves which rows a
         // broken draft contains. Only accept an explicit full replacement.
         if (fs.lstatSync(transcriptPath, { throwIfNoEntry: false })) legacyFile = diskSnapshot().generation;
-        ctx.ui.notify("Invalid saved draft. Replace the entire view through session open, including any results to keep.", "error");
+        ctx.ui.notify(`Invalid saved draft or tool result. Replace the entire view through session open in ${transcriptPath}, including any results to keep.`, "error");
         return;
       }
       if (!branch.length && !sm.getSessionFile()) return;
@@ -229,7 +252,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         receipt.customType === publishedType && receipt.data === point?.written;
       const disk = fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? diskSnapshot() : undefined;
       if (!reset && complete && entry && point && disk) {
-        cursor = boundary(entry.id);
+        cursor = projectedCut(projection, publicationEntry);
         published = point;
         return;
       }
@@ -332,31 +355,37 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!owner) return;
       if (pendingDraft()) return { cancel: true };
       if (!override) return;
-      const projection = ctx.sessionManager.buildSessionProjection();
-      const raw = projection.messages.filter(visible);
-      let suffix: AgentMessage[];
-      try { suffix = tail(raw, override); } catch { return { cancel: true }; }
-      const effective = [...override.messages, ...recoveredTail(suffix)];
-      const tokens = Math.ceil(JSON.stringify(effective).length / 4);
-      if (reason === "threshold" && tokens < (ctx.model?.contextWindow ?? 0) - preparation.settings.reserveTokens) {
+      // Pi catches hook exceptions and otherwise continues with raw history.
+      try {
+        const projection = ctx.sessionManager.buildSessionProjection();
+        const raw = projection.messages.filter(visible);
+        const cutNow = projectedCut(projection, isOverride);
+        if (cutNow.syncedRawCount !== override.syncedRawCount) return { cancel: true };
+        const suffix = tail(raw, override);
+        const effective = [...override.messages, ...recoveredTail(suffix)];
+        const tokens = Math.ceil(JSON.stringify(effective).length / 4);
+        if (reason === "threshold" && tokens < (ctx.model?.contextWindow ?? 0) - preparation.settings.reserveTokens) {
+          return { cancel: true };
+        }
+        // Only retain raw turns known to follow the edit. Pi will project the
+        // summary followed by this untouched suffix, including any retry prompt.
+        const cut = suffix.findLastIndex(m => m.role === "user");
+        const first = suffix[cut];
+        const kept = first && projection.entries.findLast(e => e.messages.includes(first))?.sourceEntry;
+        const boundary = cut < 0
+          ? sameTurnCut(projection, branchEntries, override, preparation.firstKeptEntryId, willRetry)
+          : kept && { id: kept.id, cut };
+        if (!boundary) return { cancel: true };
+        preparation.firstKeptEntryId = boundary.id;
+        preparation.messagesToSummarize = sdkMessages([...override.messages, ...recoveredTail(suffix.slice(0, boundary.cut))], undefined, override);
+        preparation.tokensBefore = tokens;
+        preparation.previousSummary = undefined;
+        preparation.turnPrefixMessages = [];
+        preparation.isSplitTurn = false;
+        preparation.fileOps = { read: new Set(), written: new Set(), edited: new Set() };
+      } catch {
         return { cancel: true };
       }
-      // Only retain raw turns known to follow the edit. Pi will project the
-      // summary followed by this untouched suffix, including any retry prompt.
-      const cut = suffix.findLastIndex(m => m.role === "user");
-      const first = suffix[cut];
-      const kept = first && branchEntries.findLast(e => e.type === "message" && identity(e.message) === identity(first));
-      const boundary = cut < 0
-        ? sameTurnCut(projection, branchEntries, override, preparation.firstKeptEntryId, willRetry)
-        : kept && { id: kept.id, cut };
-      if (!boundary) return { cancel: true };
-      preparation.firstKeptEntryId = boundary.id;
-      preparation.messagesToSummarize = sdkMessages([...override.messages, ...recoveredTail(suffix.slice(0, boundary.cut))], undefined, override);
-      preparation.tokensBefore = tokens;
-      preparation.previousSummary = undefined;
-      preparation.turnPrefixMessages = [];
-      preparation.isSplitTurn = false;
-      preparation.fileOps = { read: new Set(), written: new Set(), edited: new Set() };
     });
     pi.on("session_compact", (_, ctx) => resync(ctx));
 
@@ -441,8 +470,15 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!owner) return;
       try {
         if (!ready) throw new Error("Unresolved draft publication");
-        messages = stitch(raw, override);
         const disk = readDraft();
+        if (published && editedSincePublish(ctx.sessionManager)) {
+          measurement = undefined;
+          const projection = ctx.sessionManager.buildSessionProjection();
+          if (projection.messages.filter(visible).length !== raw.length) throw new Error("Ambiguous projection");
+          if (override) override = { ...projectedCut(projection, isOverride), messages: override.messages };
+          cursor = projectedCut(projection, publicationEntry);
+        }
+        if (!invalidOverride) messages = stitch(raw, override);
         let edited: Transcript["messages"] | undefined;
         if (disk?.changed) {
           const rows = parseTranscript(new TextDecoder("utf-8", { fatal: true }).decode(disk.bytes)).concat(recoveredTail(tail(raw, cursor)));
@@ -457,7 +493,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
         ctx.abort();
-        const note = ready ? "Local transcript error. Repair transcript.json before continuing."
+        const note = ready ? `Local transcript error. Repair ${transcriptPath} or /reload to reconcile the journal.`
           : "Draft recovery blocked. Check transcript.json and its permissions, then /reload.";
         const length = messages.length;
         trace?.edit("rejected", length, length, note);

@@ -51,8 +51,11 @@ export function recoveredTail(rows: AgentMessage[]): AgentMessage[] {
   }
   for (const row of rows) {
     if (row.role === "assistant" && (row.stopReason === "error" || row.stopReason === "aborted")) continue;
-    if (row.role === "toolResult") pending.delete(row.toolCallId);
-    else if (pending.size) finishCalls();
+    if (row.role === "toolResult") {
+      if (pending.get(row.toolCallId)?.name !== row.toolName || !pending.delete(row.toolCallId)) {
+        throw new Error("Unpaired native tool result");
+      }
+    } else if (pending.size) finishCalls();
     result.push(row);
     if (row.role === "assistant") {
       for (const block of row.content) {

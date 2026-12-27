@@ -67,7 +67,7 @@ The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six a
 | edits | — / 6.06 / 7.89 | 22.33 / 31.82 | 50.63 / 59.14 | 11.54 / 13.54 |
 | trace | 6.01 / 10.38 / 10.19 | 37.37 / 111.43 | 23.96 / 50.35 | 12.06 / 10.73 |
 
-Review and Chromium jobs overlapped some later samples. The host's one-minute load average reached 9.86 during the edits and trace workloads. Keep the original rows as observations under shared load. A separate retest below started after the identified competing jobs exited. Host load rose again during the trace retest.
+Both the main measurement and the retest shared the host with other work, including Chromium. The one-minute load average reached 9.86 during the main edits and trace workloads and at least 12.56 during the trace retest. Keep both sets of rows as observations under shared load.
 
 Median cold time to first request on the short workload was 974 ms native, 1,048 ms baseline and 1,056 ms candidate. Median idle reload was 1.25, 1.87 and 2.00 ms respectively. On the large workload, median peak RSS was 207, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. In both the preliminary and final comparison, the long and large workload medians improved while continuous Bash and large tool output medians increased. The short and image workload changes had mixed directions across the two comparisons.
 

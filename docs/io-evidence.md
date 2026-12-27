@@ -74,3 +74,32 @@ node --test tests/{bridge,calltrace}.test.ts
 ```
 
 Raw JSON, environment, intermediate source snapshots, CPU profiles and integration results are in `../harness-research/.audit/freehand26/io/`. The harness isolates Bridge and trace costs. It does not measure model streaming latency, kernel-level call counts, actual disk persistence, or browser-side SSE backpressure. A single outbound event can exceed the backlog cap by design. Per-connection limits do not bound the sum of all connected clients' memory. Tests exercised Linux Unix sockets and a synthetic peer stall. The separate Hub/Web/Chromium integration run passed 61 tests at the point of measurement.
+
+## Final repeat at 573c9ed
+
+A further five alternating runs on the final production files also included
+credential-field filtering, the Pi Messages declaration summary and the
+stop-on-write-error change. Results below use the same fixture and sample
+counts as above. The raw samples and the corrected aggregation script are in
+`../harness-research/.audit/freehand26/io/final-*.json` and
+`../harness-research/.audit/freehand26/retest-io.sh`. The original aggregation
+attempt treated a disconnect boolean as a timing array. Reprocessing the saved
+JSON separately preserved the boolean outcomes and required no re-sampling.
+
+| Operation | Baseline p50 / p95 / p99 ms | Candidate p50 / p95 / p99 ms |
+| --- | --- | --- |
+| First long trace | 123.030 / 161.399 / 179.740 | 35.025 / 56.895 / 58.327 |
+| Warm long trace | 20.802 / 30.684 / 39.510 | 18.484 / 28.058 / 31.262 |
+| Reopen | 6.481 / 10.177 / 12.943 | 6.465 / 9.864 / 10.822 |
+| Active reader, four events | 0.208 / 0.449 / 0.703 | 0.194 / 0.424 / 0.480 |
+
+All 20 processes completed their checks. The candidate disconnected all
+five stalled readers. Baseline disconnected zero. Peak RSS for the process
+covering all three Bridge conditions ranged from 153.45–154.61 MiB on
+baseline and 87.58–91.18 MiB on the candidate. Only the first long trace
+shows a large and consistent latency benefit in both comparisons.
+
+A separate partial-write injection left a prefix in the blob file before
+throwing. Appending more records without reopen used to corrupt the next
+record as well. The failing recorder now stays off until reopen repairs
+the tail. No background worker or persistent descriptor needs shutdown.

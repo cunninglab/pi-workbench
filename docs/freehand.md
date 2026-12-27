@@ -170,3 +170,33 @@ This one illustrative encoding excludes protocol framing and tool schemas.
 It cannot predict a provider invoice. The tokenizer is outside the project
 dependencies. Run the local probe against `bench/573c9ed-measured` (the
 directory containing `short-*-0.json.gz`) to reproduce these observations.
+
+## Integration and falsification
+
+On the final runtime tree, `npm ci` and both version-specific checks passed.
+Each ran 94 tests, zero skipped, including Chromium desktop, mobile,
+10,000-line output, Hub authentication, headless, streaming, transport,
+compaction, branch and Bridge cases. Each bundled CLI test captured four
+requests. Logs are `final-1.11.0.log` and `final-1.12.0.log`. An early
+PTY driver observed EIO just before the process exit status was available.
+It now waits for exit on that path and still requires successful exit and
+socket removal.
+
+The seeded state test models 48 transitions, checking the complete sequence
+of user markers on the wire after edits, invalid JSON, blocked input, reload
+and fresh SDK opens. A real aborted Bash process wrote its effect once.
+After reopen the provider saw one matching call and result. Four isolated
+mutants disabled native edit detection, ignored draft bytes, skipped
+publication confirmation or allowed warming of a dirty file. A different
+behavioral test failed for each. See `mutate.sh`, `mutants` and
+`mutant-*.log`. The warming test exercises Pi's decision dispatch. It does
+not wait for a remote cache to expire.
+
+The provider-format checks add a declaration in an earlier plugin. The
+previous version leaked it on Google Generative AI and Pi Messages. The
+candidate sent only Bash through both, OpenAI Responses, OpenAI Chat
+Completions and Anthropic Messages. These fixtures deliberately return
+HTTP 400 after capturing JSON. Bedrock tests cover the pre-serialization
+hook object and trace bytes only. The successful streamed end-to-end
+requests, recovery gate and performance tests use Chat Completions on
+loopback. No external model, account or user conversation was involved.

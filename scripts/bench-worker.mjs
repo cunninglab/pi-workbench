@@ -113,6 +113,21 @@ await new Promise(resolve => setImmediate(resolve));
 observer.disconnect();
 delay.disable();
 assert.deepEqual(errors, []);
+const traceRoot = path.join(dir, "traces");
+if (extension && trace) {
+  const tracePath = path.join(traceRoot, sessionManager.getSessionId());
+  const jsonl = filename => fs.readFileSync(path.join(tracePath, filename), "utf8").trimEnd().split("\n")
+    .map(line => JSON.parse(line));
+  const frames = jsonl("requests.jsonl");
+  const blobs = new Set(jsonl("blobs.jsonl").map(blob => blob.h));
+  const requests = frames.filter(frame => frame.kind === "request");
+  const responses = frames.filter(frame => frame.kind === "response");
+  assert.equal(requests.length, turns, "trace dropped a request");
+  assert.deepEqual(responses.map(frame => frame.n), requests.map(frame => frame.n), "trace response pairing");
+  assert.ok(requests.every(req => blobs.has(req.frame) && req.items.every(hash => blobs.has(hash))));
+} else {
+  assert.equal(fs.existsSync(traceRoot), false, "disabled trace created files");
+}
 console.log(JSON.stringify({
   boot, seedDone, ready: bound.at, startup: measurement(startup, bound),
   reload: measurement(reloadStart, reloaded), turns: results, gc,

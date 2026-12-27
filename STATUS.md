@@ -2,6 +2,11 @@
 
 > Overwrite in place at milestone boundaries (≤ 50 lines). Git history holds commit logs.
 
+## Isolated candidate · work/freehand-contracts
+
+- [Acceptance contract](docs/freehand.md). Base 9bbd62f passed 68 tests in a temporary home and strict TS 5.9.3 against the installed Pi 1.12.0 SDK. npm latest is 1.12.0. Also testing 1.11.0.
+- This worktree is not deployed. No service action or push authorized.
+
 ## 1. Active deployment · 2026-12-26
 
 - The global extension and loopback Hub use the reviewed code from [`8481c46`](https://github.com/cunninglab/she-pi/commit/8481c464f32a068cbcd8c97de6086601e3d63512) on `main`. The host runs unmodified Pi 1.12.0 and Node 26.13.1.

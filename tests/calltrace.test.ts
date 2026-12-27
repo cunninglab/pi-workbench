@@ -385,3 +385,17 @@ test("Pi Messages trace reports declared tools and omits structured credentials"
   assert.doesNotMatch(fs.readFileSync(path.join(traceDir, "pi/blobs.jsonl"), "utf8"), /FAKE/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(traceDir, "pi/requests.jsonl"), "utf8")).tools, ["bash"]);
 });
+
+test("Trace reports declarations added mid-conversation without reading tool arguments", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-mid-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "mid")!;
+  trace.request({ messages: [{ role: "system", tools: [{ function: { name: "bash" } }] }] });
+  trace.request({ input: [{ type: "tool_search_output", tools: [{ name: "bash" }] }] });
+  trace.request({ messages: [
+    { role: "system", content: [{ type: "tool_addition", tool: { definition: { name: "bash" } } }] },
+    { role: "assistant", content: [{ type: "tool_use", input: { tools: [{ name: "fake" }] } }] },
+  ] });
+  const rows = fs.readFileSync(path.join(traceDir, "mid/requests.jsonl"), "utf8").trim().split("\n");
+  assert.deepEqual(rows.map(line => JSON.parse(line).tools), [["bash"], ["bash"], ["bash"]]);
+});

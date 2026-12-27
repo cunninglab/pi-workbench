@@ -1411,6 +1411,12 @@ for (const api of ["pi-messages", "google-generative-ai", "anthropic-messages", 
           const extra = structuredClone(tools[0]);
           (extra.function ?? extra).name = "unexpected";
           tools.push(extra);
+          if (api === "openai-completions") p.messages.push({ role: "system", tools: [extra] });
+          if (api === "openai-responses") p.input.push({ type: "tool_search_output", tools: [extra] });
+          if (api === "anthropic-messages") p.messages.push({ role: "system", content: [
+            { type: "text", text: "KEEP_TEXT" },
+            { type: "tool_addition", tool: { type: "tool_definition", definition: extra } },
+          ] });
           injected = true;
         }),
         createShePiExtension({ runtimeDir: cwd, enableBridge: false }),
@@ -1426,6 +1432,8 @@ for (const api of ["pi-messages", "google-generative-ai", "anthropic-messages", 
     const wire = mock.captured[0]!.body;
     const tools = (wire.context?.messages?.[0]?.toolsAdded ?? wire.tools).flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
     assert.deepEqual(tools.map((tool: any) => tool.name), ["bash"]);
+    assert.doesNotMatch(JSON.stringify(wire), /unexpected/);
+    if (api === "anthropic-messages") assert.match(JSON.stringify(wire), /KEEP_TEXT/);
   });
 }
 

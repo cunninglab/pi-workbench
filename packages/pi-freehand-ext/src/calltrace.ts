@@ -143,8 +143,8 @@ function prune(base: string, current: string) {
 
 function toolName(tool: unknown): string | undefined {
   if (!tool || typeof tool !== "object") return undefined;
-  const candidate = tool as { name?: unknown; function?: { name?: unknown } };
-  const name = candidate.function?.name ?? candidate.name;
+  const candidate = tool as { name?: unknown; function?: { name?: unknown }; toolSpec?: { name?: unknown } };
+  const name = candidate.function?.name ?? candidate.toolSpec?.name ?? candidate.name;
   return typeof name === "string" ? name : undefined;
 }
 
@@ -158,6 +158,11 @@ function declaredTools(body: Record<string, unknown>, list: unknown): string[] {
     }
   };
   collect(body.tools);
+  collect((body.toolConfig as { tools?: unknown } | undefined)?.tools);
+  const googleTools = (body.config as { tools?: unknown } | undefined)?.tools;
+  if (Array.isArray(googleTools)) {
+    for (const tool of googleTools) collect(tool?.functionDeclarations);
+  }
   if (Array.isArray(list)) {
     for (const item of list) {
       if (item && typeof item === "object" && (item as { type?: unknown }).type === "additional_tools") {

@@ -1,6 +1,41 @@
-# Build and switch local releases
+# Install and release Pi Workbench
 
-Use a private directory outside all source checkouts. Pi provides the SDK. Do not run `npm install` inside an artifact. A package needs neither a Git checkout nor the research archive at runtime.
+## Update or roll back the terminal
+
+Pi manages Freehand and Sidechat as one [Git package](https://docs.earendil.com/pi/latest/packages). Run `pi list` to check your source. Save side drafts and answers before changing versions. Finish any [repair](repair.md) before switching. Never downgrade with a pending repair.
+
+For an unpinned install, update just this package.
+
+```sh
+pi update git:github.com/cunninglab/pi-workbench
+```
+
+For a pinned install, repeat `pi install` with the desired release tag or full commit. Use the same command with the previous compatible tag to roll back both extensions. Updating a pinned package keeps its selected ref.
+
+```sh
+pi install git:github.com/cunninglab/pi-workbench@v0.1.0
+```
+
+Open a fresh terminal. Check that the main model has only Bash and **Alt+/** opens Sidechat with **No tools**. Existing sessions keep their loaded code until closed or reloaded. A package entry alone does not prove that both extensions loaded.
+
+To uninstall, run `pi remove git:github.com/cunninglab/pi-workbench`. This also removes Freehand's tool restriction from new sessions. Terminal changes leave the separate Hub service running.
+
+## Move from local packages
+
+1. Save side drafts and answers. Finish pending repairs. Pause new launches and reloads.
+2. Back up the Pi agent directory's `settings.json` privately. Record the two local package paths and any old Freehand link.
+3. Remove only the old Freehand and Sidechat entries from `packages` and any earlier direct entries in `extensions`. Move an old `extensions/she-pi-freehand/index.ts` link outside discovery. Keep the local releases for rollback and the Hub.
+4. Run the [install command](../README.md#install). Check `pi list` for one Workbench source. Verify both extensions in a new terminal before resuming work.
+
+If installation fails, remove any new Workbench entry and restore only the previous extension references. Preserve other settings, drafts, and journals. Never restore `@zenspc/pi-btw`.
+
+## Publish a terminal release
+
+The root `package.json` sets the terminal version and lists the two extension entry points. Keep the version in `package-lock.json` in sync. Run the checks below for each supported Pi SDK. Rehearse the Git package in a disposable Pi agent directory at the reviewed commit. Verify both extensions together before tagging the corresponding commit on `main` as `v<version>`. Never move an existing release tag.
+
+## Build local artifacts for verification and the Hub
+
+Use a private directory outside all source checkouts. Pi provides the SDK. Do not run `npm install` inside an artifact. The local artifacts run independently of Pi's Git checkout.
 
 ## Build a candidate
 
@@ -34,25 +69,6 @@ python3 -E scripts/check-tui.py "$(dirname "$sdk")/bundle/cli.js" "$paths"
 
 For an upgrade, add `--previous-sidechat /absolute/previous-package` to select the previous, candidate and previous versions with the same Freehand. Add `--previous-freehand /absolute/previous/index.ts` to test the Hub with an older terminal. Run the [recovery matrix](recovery.md) when the main runtime, journal or Pi version changes.
 
-## Select terminal packages
-
-1. Wait for release review and cutover approval. Save side drafts and answers. Finish any pending repair. Stop new launches and reloads while changing discovery.
-2. Back up `settings.json` in the Pi agent directory and record any existing Freehand link target. Keep private backups outside the extension discovery directories.
-3. Move the old `extensions/she-pi-freehand/index.ts` link out of discovery if present. Remove only the previous Sidechat path from `settings.json`'s `extensions`. Keep third-party packages, other extensions and unrelated settings intact.
-4. Add the absolute paths from `packages` to the existing `packages` array, once each. Omit Sidechat for a terminal-only Freehand install. Use the directory paths, not their entry files. Do not install the Hub as a Pi extension.
-5. Open a new Pi terminal. Check that the main model has only Bash. With Sidechat selected, press **Alt+/** and check for **Sidechat · No tools**. Old processes retain their old code until reloaded or closed.
-
-A minimal Pi settings fragment looks like this. Substitute the exact verified paths.
-
-```json
-{
-  "packages": [
-    "/absolute/store/pi-freehand-0.1.0-<digest>",
-    "/absolute/store/pi-sidechat-0.1.0-<digest>"
-  ]
-}
-```
-
 ## Select the optional Hub
 
 Use the `hub` and `sdk` paths returned for the same lock. The Hub uses the included Web client and Freehand factory. Terminal packages are optional. Headless sessions still have access to project instructions and skills.
@@ -68,8 +84,6 @@ SHE_PI_PI_DIST=/absolute/versioned/pi-coding-agent/dist/index.js
 
 Keep the service name `she-pi-hub.service`. Back up the old unit and environment files. Run `npm test` before touching the installed unit. Drain headless work before an authorized restart. Check the new PID, Web sign-in, an attached terminal, and a new headless session. Do not move or merge over the old checkout until neither Pi discovery nor the installed unit depends on it.
 
-## Roll back one component
+## Roll back the Hub
 
-Verify the previous lock against its SDK first. Replace only the affected package path. For Sidechat, leave Freehand, Hub and third-party settings alone. Never restore the old `@zenspc/pi-btw` package. To roll back the Hub, restore its previous release environment and restart only with approval.
-
-For a first-install reversal, remove the candidate entries and restore the recorded legacy link and Sidechat path. Preserve later settings edits, journals and working drafts. Never downgrade Freehand during an unresolved repair. Keep the old checkout available for this reversal until the previous release also has an independent recovery path.
+Verify the previous lock against its SDK. Restore the previous Hub release environment and restart only with approval. Repeat the service checks above. Leave the terminal Git package and unrelated settings in place.

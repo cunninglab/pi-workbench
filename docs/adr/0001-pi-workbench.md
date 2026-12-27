@@ -1,6 +1,10 @@
-# Release Pi components independently from one repository
+# Distribute both terminal extensions as one Pi package
 
-Freehand, Sidechat and Session Hub share a maintainer and need the same Pi compatibility checks. Sidechat must be replaceable without changing the terminal's Freehand or restarting the Hub. Pi identifies a Git package by repository URL without the ref. We therefore build separate local packages from one history and use Pi's native `packages` setting to select them.
+Freehand and Sidechat share a repository and a release tag. One pinned `pi install` command selects the same pair on every computer. Pi owns the checkout and records one source in `packages`. The root manifest explicitly lists both entry points so a new directory cannot silently add another extension.
+
+Pi identifies a Git package by repository URL without the ref. We accept joint upgrades and rollbacks for the terminal. Users can disable Sidechat with `pi config`. Personal preferences stay outside this repository.
+
+This replaces the original requirement for independent terminal rollbacks. We still build [local artifacts](../releases.md#build-local-artifacts-for-verification-and-the-hub) to test each extension separately and deploy the optional Hub independently.
 
 Freehand alone confirms the main context. Sidechat asks for a fresh view through `she-pi.read-context.v1` and never reconstructs it from an archive. Hub and Web move together. The Hub includes a fixed Freehand factory for its own sessions. It does not load the terminal's extensions. The bridge protocol ships inside both artifacts that use it. Existing journal markers, paths, environment variables and event names survive the repository rename.
 

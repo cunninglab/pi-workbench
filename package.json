@@ -4,6 +4,12 @@
   "private": true,
   "type": "module",
   "description": "Freehand, Sidechat and the optional local Session Hub with Web for Pi.",
+  "pi": {
+    "extensions": [
+      "./extensions/freehand/src/index.ts",
+      "./extensions/sidechat/src/index.ts"
+    ]
+  },
   "engines": {
     "node": ">=22.19.0"
   },

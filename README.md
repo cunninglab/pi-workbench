@@ -1,6 +1,26 @@
 # Pi Workbench
 
-Use Freehand in a terminal without a daemon. Add Sidechat for separate questions or start Session Hub to use a browser. Each has its own version and local release directory. [Build, verify and switch versions](docs/releases.md).
+Install Freehand and Sidechat together with [Pi](https://pi.dev/). The terminal runs without a daemon. The [Session Hub](docs/releases.md#select-the-optional-hub) is optional.
+
+## Install
+
+If you already load either extension from a local path, [migrate the existing installation](docs/releases.md#move-from-local-packages) first.
+
+```sh
+pi install git:github.com/cunninglab/pi-workbench
+```
+
+Open a new Pi terminal. Press **Alt+/** to check for **Sidechat · No tools**. Freehand limits the main model to Bash. Use `pi config` to disable Sidechat if you only need Freehand. [Calltrace](#calltrace) records requests locally by default.
+
+To run the same release on several computers, use this pinned command on each one.
+
+```sh
+pi install git:github.com/cunninglab/pi-workbench@v0.1.0
+```
+
+Use `pi list` to check the selected source. See [updates and rollback](docs/releases.md#update-or-roll-back-the-terminal) before switching versions.
+
+## Components
 
 | Component | Responsibility |
 | --- | --- |

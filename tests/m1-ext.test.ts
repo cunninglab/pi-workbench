@@ -1394,3 +1394,37 @@ test("In-memory Pi reload must consume the pending edit exactly once", async t =
   assert.match(body, /PRUNED.*ANSWER.*RESUME/);
   assert.doesNotMatch(body, /REMOVE/);
 });
+
+for (const api of ["google-generative-ai", "anthropic-messages", "openai-responses", "openai-completions"]) {
+  test(`Only Bash reaches ${api} after an earlier plugin adds a tool`, async t => {
+    const { cwd, sm, mock, modelRuntime } = await draftSession(t, [{ reject: true }]);
+    const agentDir = path.join(cwd, "agent");
+    const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
+    const model = { ...makeMockModel(mock.url), api, provider: "probe" };
+    modelRuntime.registerProvider(model.provider, { baseUrl: mock.url, apiKey: "local-only", api, models: [model] });
+    let injected = false;
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
+      extensionFactories: [
+        (pi: ExtensionAPI) => pi.on("before_provider_request", ({ payload }) => {
+          const p = payload as any;
+          const tools = p.config?.tools?.[0]?.functionDeclarations ?? p.tools;
+          const extra = structuredClone(tools[0]);
+          (extra.function ?? extra).name = "unexpected";
+          tools.push(extra);
+          injected = true;
+        }),
+        createShePiExtension({ runtimeDir: cwd, enableBridge: false }),
+      ] });
+    await resourceLoader.reload();
+    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime, model,
+      resourceLoader, sessionManager: sm });
+    t.after(() => session.dispose());
+    await session.bindExtensions({});
+    await session.prompt("probe");
+    assert.ok(injected, session.messages.at(-1)?.errorMessage);
+    assert.equal(mock.captured.length, 1, session.messages.at(-1)?.errorMessage);
+    const wire = mock.captured[0]!.body;
+    const tools = wire.tools.flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
+    assert.deepEqual(tools.map((tool: any) => tool.name), ["bash"]);
+  });
+}

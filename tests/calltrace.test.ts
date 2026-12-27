@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -298,4 +299,45 @@ test("CT.4 only attribute a failed request to HTTP when a failure status was obs
     return event.kind === "response" ? [event.error] : [];
   });
   assert.deepEqual(errors, ["request failed", "request failed", "HTTP error"]);
+});
+
+test("CT.5 calltrace redacts typed Bedrock image bytes, Gemini Interactions data and auth headers", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-formats-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "formats");
+  assert.ok(trace);
+  const bytes = Uint8Array.from([17, 179, 243]);
+  trace.request({
+    messages: [{ role: "user", content: [{ image: { source: { bytes }, format: "png" } }] }],
+    headers: [["x-goog-api-key", "FAKE_REQUEST_KEY"]],
+  });
+  trace.request({
+    input: [{ type: "image", mime_type: "image/png", data: Buffer.from(bytes).toString("base64") }],
+  });
+  const blobs = fs.readFileSync(path.join(traceDir, "formats/blobs.jsonl"), "utf8");
+  assert.doesNotMatch(blobs, /"0":17|"1":179|"2":243|FAKE_REQUEST_KEY|EbPz/);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  assert.equal(blobs.split(digest).length - 1, 2);
+});
+
+test("CT.6 reopening after a torn blob rewrites it before logging a reference", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-torn-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const options = { traceDir, enableTrace: true };
+  const blobs = path.join(traceDir, "torn/blobs.jsonl");
+  const requests = path.join(traceDir, "torn/requests.jsonl");
+  const payload = { input: [{ role: "user", content: "recoverable" }] };
+  const first = CallTrace.start(options, "torn");
+  assert.ok(first);
+  first.request(payload);
+
+  // Leave only the first blob with its closing envelope and newline missing.
+  fs.truncateSync(blobs, fs.readFileSync(blobs).indexOf(10) - 1);
+  fs.truncateSync(requests, 0);
+  const reopened = CallTrace.start(options, "torn");
+  assert.ok(reopened);
+  reopened.request(payload);
+  const hashes = new Set(fs.readFileSync(blobs, "utf8").trim().split("\n").map(line => JSON.parse(line).h));
+  const request = JSON.parse(fs.readFileSync(requests, "utf8"));
+  for (const h of [...request.items, request.frame]) assert.ok(hashes.has(h));
 });

@@ -173,11 +173,12 @@ directory containing `short-*-0.json.gz`) to reproduce these observations.
 
 ## Integration and falsification
 
-On the final runtime tree, `npm ci` and both version-specific checks passed.
-Each ran 94 tests, zero skipped, including Chromium desktop, mobile,
+The isolated worktree used `npm ci --ignore-scripts`. Both version-specific
+checks passed on production tree `b7b2ffa` using TypeScript 5.9.3.
+Each ran 96 tests, zero skipped, including Chromium desktop, mobile,
 10,000-line output, Hub authentication, headless, streaming, transport,
 compaction, branch and Bridge cases. Each bundled CLI test captured four
-requests. Logs are `final-1.11.0.log` and `final-1.12.0.log`. An early
+requests. Logs are `b7b2ffa/dev-1.11.0.log` and `b7b2ffa/dev-1.12.0.log`. An early
 PTY driver observed EIO just before the process exit status was available.
 It now waits for exit on that path and still requires successful exit and
 socket removal.
@@ -188,15 +189,47 @@ and fresh SDK opens. A real aborted Bash process wrote its effect once.
 After reopen the provider saw one matching call and result. Four isolated
 mutants disabled native edit detection, ignored draft bytes, skipped
 publication confirmation or allowed warming of a dirty file. A different
-behavioral test failed for each. See `mutate.sh`, `mutants` and
+behavioral test failed for each. See `b7b2ffa/mutate.sh`, `b7b2ffa/mutants` and
 `mutant-*.log`. The warming test exercises Pi's decision dispatch. It does
 not wait for a remote cache to expire.
 
-The provider-format checks add a declaration in an earlier plugin. The
-previous version leaked it on Google Generative AI and Pi Messages. The
-candidate sent only Bash through both, OpenAI Responses, OpenAI Chat
-Completions and Anthropic Messages. These fixtures deliberately return
-HTTP 400 after capturing JSON. Bedrock tests cover the pre-serialization
-hook object and trace bytes only. The successful streamed end-to-end
-requests, recovery gate and performance tests use Chat Completions on
-loopback. No external model, account or user conversation was involved.
+The provider tests add a declaration through an earlier plugin. The old
+filter let that extra tool through on Google Generative AI and Pi Messages.
+An independent reviewer then reproduced the same failure for Kimi-style
+mid-conversation declarations in Chat Completions. A request with the
+right top-level list can still declare a tool in a system row. Regressions
+also caught Anthropic tool additions and Responses search results. One
+visitor now selects the declaration sites for both enforcement and trace
+summaries. It skips argument objects and results. Removing the last
+declaration drops an otherwise empty system row. An empty search output
+remains paired with the search call.
+
+The five HTTP adapters above use a deliberate HTTP 400 after capturing
+the JSON. Tests include both Anthropic spelling paths. Pi's Anthropic
+OAuth formatting converts the registered `bash` to `Bash` and converts
+it back on receipt. The old filter removed the only tool. The candidate
+recognizes this spelling only for that API when Pi supplies an OAuth beta
+marker and a top-level `Bash` definition. An independent local SSE probe
+confirmed the return path on both SDKs with a synthetic marker, one real
+Bash effect and a paired result on the second request. See
+`reviewer-integration/README.md` in the evidence directory. Custom beta
+overrides, real OAuth and service-side policy were not tested. Bedrock
+coverage stops at Pi's pre-serialization object and trace bytes.
+Recovery and performance used streamed Chat Completions on loopback.
+
+An earlier independent review reproduced a torn log followed by another
+write, a lost user row after native omissions and a lost row during
+compaction. All three have regression tests. Replaying the reviewer's
+independent `b7b2ffa/probe.mjs` on both SDKs found the new user in the
+actual request in both cases. A separate exploratory duplicate-loader
+probe stalled with an unisolated setup. It produced no result. The
+isolated SDK test and CLI checks above are the evidence for loader behavior.
+
+The two installed releases differ in 88 JavaScript paths, including
+renamed bundle chunks, across 753 files per release under `pi-*/dist`.
+Their unbundled session manager, resource loader, extension runner, agent
+session, cache warmer and the three inspected OpenAI and Anthropic adapter
+files have identical bytes. See `sdk-delta.json` in the evidence directory.
+That overlap limits how much an adjacent-release pass tells us about a
+future storage or API rewrite. Keep the fault and event-drift checks.
+No external model, account or user conversation was used.

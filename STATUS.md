@@ -1,7 +1,8 @@
 # she-pi · isolated maintenance candidate · 2026-12-26
 
-- Worktree `she-pi-next`, branch `work/freehand-contracts`. Production stays on `main` with extension source 8481c46 and Pi 1.12.0. No deployment, push, global install change or service restart.
-- [Acceptance contract](docs/freehand.md). Runtime candidate 573c9ed passed the 91-test gate with TypeScript 5.9.3, Chromium and the real bundled CLI on Pi 1.11.0 and 1.12.0. Final state tests, review, [crash matrix](docs/recovery.md) and [benchmark](docs/bench-pi.md) reruns in progress.
-- Single writer and physical model. Keep one Freehand version per loader. Use idle reload. When recovery reports an unpaired native result or invalid saved draft, inspect disk effects and replace the whole working view through open. Never assume Bash did not execute.
-- [Bridge and calltrace](docs/io-evidence.md) remain optional. Snapshots cover sealed history. Treat trace text as sensitive. Use tree navigation without summaries after editing.
-- Keep the model surface Bash-only and the Hub loopback-only. This checkout is for maintenance. Cross-project research belongs in harness-research and multi-topic agent work belongs in she.
+- Worktree `she-pi-next`, branch `work/freehand-contracts`, base `9bbd62f`. Live main stays on production sources `8481c46` with unmodified Pi 1.12.0. No global install change, deployment, push or service restart.
+- [Acceptance and upgrade checks](docs/freehand.md). Candidate runtime `b7b2ffa` passed 96 tests per SDK, strict TypeScript 5.9.3, Chromium and real bundled CLI checks on Pi 1.11.0 and 1.12.0. The [recovery matrix](docs/recovery.md) passed 76 cases with 240 HTTP requests. Final [timing](docs/bench-pi.md) and static recheck in progress.
+- One writer and a physical model. Trust all installed plugins. Use one Freehand version per loader and reload only while idle. Tree summaries read raw history. Navigate without summaries after editing.
+- Invalid edits block transport. If a native result is unpaired or the saved view is invalid, inspect Bash effects and replace the whole view through session open. Never assume an unrecorded action failed. Preserve the journal, draft and traces together before rollback.
+- [Bridge and calltrace](docs/io-evidence.md) are optional. A disconnected reader needs a fresh snapshot. Treat trace text as sensitive. Keep the model surface Bash-only and the Hub loopback-only.
+- Use `npm test` before touching the live service. Deployment, push and restart need authorization. Cross-project research belongs in harness-research and multi-topic agent work in she.

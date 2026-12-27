@@ -64,10 +64,14 @@ without an extension upgrade. Downgrades are outside the matrix.
 
 ## Evidence and scope
 
-The archived candidate at `573c9ed` passed 76 of 76 scenarios on Node
+The archived candidate at `b7b2ffa` passed 76 of 76 scenarios on Node
 26.13.1 and captured 240 request bodies. There were 29 scenarios for each
 same-version SDK and 18 for 1.11.0 → 1.12.0. The host's local audit artifacts
-are under `../harness-research/.audit/freehand26/recovery/matrix-573c9ed/`.
+are under `../harness-research/.audit/freehand26/recovery/matrix-b7b2ffa/`.
+The final run split the same cases across three independent directories
+(`same11`, `same12` and `forward`). Each has its own `environment.json`.
+The combined summary requires 76 distinct passing labels. A previous
+candidate also passed in `matrix-573c9ed/`.
 The baseline's failing double-interruption run is under `native-cut/` in
 the same recovery directory.
 
@@ -79,7 +83,7 @@ logs omission of the assistant message. The baseline then sent a tool result
 without a matching call. The candidate must stop locally and accept an
 explicit replacement through session open. The final request contains the
 repaired view and the resume prompt, and the journal retains the original
-result for inspection. The
+result for inspection. The file
 `summary.json` lists individual outcomes and request counts. All data in this
 gate is synthetic.
 

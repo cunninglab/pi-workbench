@@ -679,7 +679,7 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: Exte
   return { cwd, transcriptPath, mock, sm, open, modelRuntime };
 }
 
-for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "assistant-image", "bad-custom", "system"] as const) {
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad-signature", "assistant-image", "bad-custom", "system"] as const) {
   test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
     const edit = {
       metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
@@ -688,6 +688,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "ass
       "assistant-image": `rows[1].content = [{type: "image", mimeType: "image/png", data: "${TINY_PNG_BASE64}"}];`,
       "bad-custom": `rows.push({role: "custom", content: null, customType: "bad-custom"});`,
       system: `rows.push({role: "system", content: "draft-system"});`,
+      "bad-signature": `rows[1].content = [{type: "thinking", thinking: "bad-signature", thinkingSignature: true}];`,
       "bad-text": `rows[1].content = [{type: "text", data: "bad-text"}];`,
       unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
     }[mode];
@@ -710,7 +711,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "ass
     if (mode !== "metadata" && mode !== "mixed") {
       assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
       assert.equal(overrides.length, 0);
-      const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/,
+      const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/, "bad-signature": /bad-signature/,
         "assistant-image": /image\/png/, "bad-custom": /bad-custom/, system: /draft-system/ };
       assert.match(fs.readFileSync(transcriptPath, "utf8"), marker[mode]);
       await assert.rejects(session.compact(), /Compaction cancelled/);
@@ -1395,14 +1396,15 @@ test("In-memory Pi reload must consume the pending edit exactly once", async t =
   assert.doesNotMatch(body, /REMOVE/);
 });
 
-for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages", "anthropic-oauth", "openai-responses", "openai-completions"]) {
-  const oauth = format === "anthropic-oauth";
+for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages", "anthropic-oauth", "anthropic-oauth-custom", "openai-responses", "openai-completions"]) {
+  const oauth = format.startsWith("anthropic-oauth");
   const api = oauth ? "anthropic-messages" : format;
   test(`Only Bash reaches ${format} after an earlier plugin adds a tool`, async t => {
     const { cwd, sm, mock, modelRuntime } = await draftSession(t, [{ reject: true }]);
     const agentDir = path.join(cwd, "agent");
     const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
     const model = { ...makeMockModel(mock.url), api, provider: "probe",
+      ...(format === "anthropic-oauth-custom" && { headers: { "anthropic-beta": "custom-fixture" } }),
       ...(api === "openai-completions" && { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } }) };
     const apiKey = oauth ? "sk-ant-" + "oat-synthetic-local-fixture" : "local-only";
     modelRuntime.registerProvider(model.provider, { baseUrl: mock.url, apiKey, api, models: [model] });
@@ -1423,7 +1425,7 @@ for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages
           (extra.function ?? extra).name = "unexpected";
           tools.push(extra);
           if (api === "openai-completions") assert.ok(p.messages.some((m: any) => m.tools?.length));
-          if (api === "anthropic-messages") tools.push({ ...extra, name: oauth ? "bash" : "Bash" });
+          if (api === "anthropic-messages" && format !== "anthropic-oauth-custom") tools.unshift({ ...extra, name: oauth ? "bash" : "Bash" });
           if (api === "openai-responses") p.input.push({ type: "tool_search_output", tools: [extra] });
           if (api === "anthropic-messages") p.messages.push({ role: "system", content: [
             { type: "text", text: "KEEP_TEXT" },

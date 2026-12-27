@@ -1495,3 +1495,65 @@ test("Compaction retains a projected user when an identical later row was omitte
   assert.match(wire, /DISTINCT_NEW.*MID_ONLY.*END.*NEXT/);
   assert.doesNotMatch(wire, /OLD /);
 });
+
+test("Seeded draft transitions preserve the user sequence across reload, rejection and reopen", async t => {
+  const { sm, cwd, mock, open, transcriptPath } = await draftSession(t, [{ text: "OK" }]);
+  let session = await open(sm);
+  let seed = 37;
+  const pick = (n: number) => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % n;
+  let expected: string[] = [];
+  let blocked: string[] = [];
+  await session.prompt("BEGIN");
+  for (let i = 0; i < 48; i++) {
+    const mode = pick(5);
+    const input = `step_${i}`;
+    if (mode === 0 && i !== 47) {
+      fs.writeFileSync(transcriptPath, "{");
+      blocked.push(input);
+    } else {
+      if (mode <= 2 || blocked.length) {
+        expected = expected.filter(() => pick(2)).reverse();
+        expected.push(`edit_${i}`);
+        const data = expected.map(content => ({ role: "user", content, timestamp: pick(3) }));
+        fs.writeFileSync(transcriptPath, JSON.stringify(data));
+      }
+      expected.push(...blocked, input);
+      blocked = [];
+    }
+    const transition = pick(3);
+    if (transition === 1) await session.reload();
+    if (transition === 2) {
+      session.dispose();
+      session = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+    }
+    const before = mock.captured.length;
+    await session.prompt(input);
+    assert.equal(mock.captured.length, before + Number(!blocked.length), input);
+    if (blocked.length) continue;
+    const body = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.deepEqual(body.match(/(?:step|edit)_\d+/g), expected, input);
+  }
+});
+
+test("Aborting an executing Bash command does not replay its side effect", { timeout: 15000 }, async t => {
+  const { sm, cwd, mock, open } = await draftSession(t, [
+    { toolCall: { id: "interrupt", name: "bash", arguments: { command: "printf x >> effect; sleep 10" } } },
+    { text: "final" },
+  ]);
+  const session = await open(sm);
+  const pending = session.prompt("START");
+  const effect = path.join(cwd, "effect");
+  const deadline = Date.now() + 5000;
+  while (!fs.existsSync(effect) && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+  await session.abort();
+  await pending;
+  assert.equal(mock.captured.length, 1);
+  session.dispose();
+  const reopened = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+  await reopened.prompt("CONTINUE");
+  assert.equal(mock.captured.length, 2);
+  const rows = mock.captured[1]!.body.messages;
+  assert.deepEqual(rows.flatMap((m: any) => m.tool_calls ?? []).map((call: any) => call.id), ["interrupt"]);
+  assert.deepEqual(rows.filter((m: any) => m.role === "tool").map((m: any) => m.tool_call_id), ["interrupt"]);
+  assert.equal(fs.readFileSync(effect, "utf8"), "x");
+});

@@ -32,7 +32,7 @@ done
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SRC="$REPO_ROOT/packages/pi-freehand-ext/src/index.ts"
+SRC="$REPO_ROOT/extensions/freehand/src/index.ts"
 
 PI_AGENT_DIR="${PI_CODING_AGENT_DIR:-${PI_AGENT_DIR:-$HOME/.pi/agent}}"
 DEST_DIR="$PI_AGENT_DIR/extensions/she-pi-freehand"

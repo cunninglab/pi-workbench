@@ -11,7 +11,7 @@ for (const filename of process.argv.slice(2)) {
     if (leaf.functionName === "(idle)" || leaf.functionName === "(program)") continue;
     for (let id = samples[i]; id !== undefined; id = parents.get(id)) {
       const frame = byId.get(id);
-      const match = frame.url.match(/\/pi-freehand-ext\/src\/(.+\.ts)$/);
+      const match = frame.url.match(/\/(?:pi-freehand-ext|freehand)\/src\/(.+\.ts)$/);
       if (!match) continue;
       const label = `${match[1]}:${frame.lineNumber + 1} ${frame.functionName || "(anonymous)"} → ${leaf.functionName || "(anonymous)"}`;
       totals.set(label, (totals.get(label) ?? 0) + timeDeltas[i] / 1000);

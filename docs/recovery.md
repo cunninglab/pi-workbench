@@ -13,9 +13,10 @@ already installed:
 experiment=$(mktemp -d)
 mkdir "$experiment/previous"
 git archive d34db62 packages | tar -x -C "$experiment/previous"
-entry=packages/pi-freehand-ext/src/index.ts
+previous=packages/pi-freehand-ext/src/index.ts
+entry=extensions/freehand/src/index.ts
 releases="$HOME/.pi/agent/install/releases"
-node scripts/recovery.mjs "$experiment/results" "$experiment/previous/$entry" "$PWD/$entry" \
+node scripts/recovery.mjs "$experiment/results" "$experiment/previous/$previous" "$PWD/$entry" \
   "$releases/1.11.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js" \
   "$releases/1.12.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js"
 ```

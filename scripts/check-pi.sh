@@ -16,13 +16,13 @@ import fs from "node:fs";
 import path from "node:path";
 import assert from "node:assert/strict";
 import {fileURLToPath,pathToFileURL} from "node:url";
-import {resolvePiCodingAgentDist} from "./packages/hub/src/spawner.ts";
+import {resolvePiCodingAgentDist} from "./apps/session-hub/src/spawner.ts";
 
 const file = resolvePiCodingAgentDist();
 assert.equal(file, process.env.SHE_PI_PI_DIST);
 const paths = {};
 let version;
-for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai"]) {
+for (const name of ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-tui"]) {
   const key = "@earendil-works/" + name;
   const entry = name === "pi-coding-agent" ? file : fileURLToPath(import.meta.resolve(key, pathToFileURL(file)));
   const dir = path.resolve(entry, "../..");
@@ -37,8 +37,14 @@ fs.writeFileSync(path.join(process.env.HOME, "check.json"), JSON.stringify({
   extends: path.resolve("tsconfig.json"),
   compilerOptions: {paths, typeRoots: [path.resolve("node_modules/@types")], types: ["node"]},
 }));
+fs.writeFileSync(path.join(process.env.HOME, "sidechat.json"), JSON.stringify({
+  extends: "./check.json",
+  compilerOptions: {erasableSyntaxOnly: false},
+  include: [path.resolve("extensions/sidechat/src/**/*.ts")],
+}));
 JS
 node_modules/.bin/tsc --version
 node_modules/.bin/tsc --project "$scratch/check.json"
+node_modules/.bin/tsc --project "$scratch/sidechat.json"
 npm test
 python3 -E scripts/check-tui.py "$pkg/dist/bundle/cli.js"

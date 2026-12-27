@@ -1,4 +1,7 @@
-# she-pi · maintenance and local deployment · 2026-12-27
+# Pi Workbench · migration in progress · 2026-12-27
+
+- This is a candidate, not the live `she-pi` checkout. Do not merge the directory moves until both live entry points are independent of the old paths.
+- This tree owns Freehand, the licensed Sidechat snapshot and Session Hub with Web. Keep the original session paths, event names and repair markers.
 
 ## Freehand · 058bb35
 

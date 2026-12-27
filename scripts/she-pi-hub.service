@@ -36,7 +36,7 @@ Environment=SHE_PI_PORT=7420
 # Enable only behind a trusted proxy that overwrites X-Forwarded-Proto and preserves Host.
 # Environment=SHE_PI_TRUST_PROXY=1
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/env node packages/hub/src/cli.ts
+ExecStart=/usr/bin/env node apps/session-hub/src/cli.ts
 Restart=on-failure
 RestartSec=2
 StandardOutput=journal

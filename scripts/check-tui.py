@@ -16,7 +16,7 @@ import threading
 import time
 
 cli = Path(sys.argv[1]).resolve(strict=True)
-extension = Path(__file__).resolve().parents[1] / "packages/pi-freehand-ext/src/index.ts"
+extension = Path(__file__).resolve().parents[1] / "extensions/freehand/src/index.ts"
 requests = []
 
 

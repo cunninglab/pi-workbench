@@ -6,11 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
+import { resolvePiCodingAgentDist } from "../apps/session-hub/src/spawner.ts";
 import { spawn } from "node:child_process";
-import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
-import { createHubServer } from "../packages/hub/src/server.ts";
-import { parseSessionId } from "../packages/protocol/src/index.ts";
+import { createShePiExtension } from "../extensions/freehand/src/index.ts";
+import { createHubServer } from "../apps/session-hub/src/server.ts";
+import { parseSessionId } from "../internal/live-protocol/src/index.ts";
 
 const {
   createAgentSession,
@@ -21,7 +21,7 @@ const {
 } = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const WEB_DIR = path.join(ROOT, "packages/web/public");
+const WEB_DIR = path.join(ROOT, "apps/session-hub/web/public");
 const TINY_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 

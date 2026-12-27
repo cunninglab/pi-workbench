@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { stat } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { createShePiExtension } from "../../pi-freehand-ext/src/index.ts";
-import { parseSessionId, type SessionDescriptor } from "../../protocol/src/index.ts";
+import { createShePiExtension } from "../../../extensions/freehand/src/index.ts";
+import { parseSessionId, type SessionDescriptor } from "../../../internal/live-protocol/src/index.ts";
 import type { Registry } from "./registry.ts";
 import type { HubServerOptions } from "./server.ts";
 

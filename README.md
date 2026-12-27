@@ -1,19 +1,20 @@
-# she-pi
+# Pi Workbench
 
-Terminal-first Pi Freehand extension and optional local session Hub. [Compatibility and upgrade checks](docs/freehand.md) cover Pi 1.11.0 and 1.12.0.
+Freehand and Sidechat run in Pi. The optional Session Hub includes the Web client. [Compatibility and upgrade checks](docs/freehand.md) cover Pi 1.11.0 and 1.12.0.
 
-## Architecture (Four Decoupled Layers)
+## Components
 
-1. **Agent Runtime (`packages/pi-freehand-ext`)**: Runs inside standard `pi` (fullscreen TUI or headless). Enforces `bash` as the sole model-declared tool, exposes an editable `{transcript_path}` JSON file with schema validation and Prompt Cache prefix preservation, supports image attachments (both human upload and model-inserted local paths), and publishes a local Unix domain socket bridge (`$XDG_RUNTIME_DIR/she-pi/live/<id>.sock`). Works 100% standalone without any daemon.
-2. **Optional Session Hub (`packages/hub`)**: Local daemon binding to `127.0.0.1` by default. Discovers live TUI sessions via Unix sockets, indexes `~/.pi/agent/sessions/` history, spawns headless Pi sessions on demand, and serves an authenticated HTTP + SSE API (`Last-Event-ID` resume, bearer/cookie token, `Host`/`Origin` CSRF and DNS-rebinding guards).
+1. **Agent Runtime (`extensions/freehand`)**: Runs inside standard `pi` (fullscreen TUI or headless). Enforces `bash` as the sole model-declared tool, exposes an editable `{transcript_path}` JSON file with schema validation and Prompt Cache prefix preservation, supports image attachments (both human upload and model-inserted local paths), and publishes a local Unix domain socket bridge (`$XDG_RUNTIME_DIR/she-pi/live/<id>.sock`). Works 100% standalone without any daemon.
+2. **Optional Session Hub (`apps/session-hub`)**: Local daemon binding to `127.0.0.1` by default. Discovers live TUI sessions via Unix sockets, indexes `~/.pi/agent/sessions/` history, spawns headless Pi sessions on demand, and serves an authenticated HTTP + SSE API (`Last-Event-ID` resume, bearer/cookie token, `Host`/`Origin` CSRF and DNS-rebinding guards).
 3. **Network Transport (External, User's Choice)**: No built-in VPN or relay server. Use direct loopback locally, `ssh -L` for any remote VPS, Tailscale Serve / WireGuard for multi-device desktop + mobile access, or Caddy / Cloudflare Access behind your own domain.
-4. **Responsive Web/PWA Client (`packages/web`)**: Self-contained static UI served by `harness-hub`. Adapts across desktop (3-pane) and mobile (single-column drawer + touch composer + photo picker). Uses sealed-block incremental Markdown and collapsed fixed-row virtualized tool cards for smooth 10,000+ line reading at 0 ms local scroll RTT.
+4. **Responsive Web/PWA Client (`apps/session-hub/web`)**: Self-contained static UI served by the Hub. Adapts across desktop (3-pane) and mobile (single-column drawer + touch composer + photo picker). Uses sealed-block incremental Markdown and collapsed fixed-row virtualized tool cards for smooth 10,000+ line reading at 0 ms local scroll RTT.
+5. **Sidechat (`extensions/sidechat`)**: Press Alt+/ or enter `/btw question` in a terminal. It sends confirmed main context to the same physical model without tools or automatic write-back.
 
-## Deployment Modes
+## Deployment modes
 
 | Scenario | How to Connect |
 | :--- | :--- |
-| Terminal-only user | Run `pi` with one installed Freehand release, or explicitly load this checkout with `pi --no-extensions --tools bash -e packages/pi-freehand-ext/src/index.ts` (no daemon). |
+| Terminal-only user | Run `pi` with one installed Freehand release, or explicitly load this checkout with `pi --no-extensions --tools bash -e extensions/freehand/src/index.ts` (no daemon). |
 | Local laptop browser | Start `npm run hub`, open printed `http://127.0.0.1:7420/?token=...`. |
 | SSH-only remote VPS | Start `npm run hub` on VPS, run `ssh -L 7420:127.0.0.1:7420 <host>`, open locally. |
 | Multi-device (Desktop + Phone) | Run `npm run hub -- --allow-host laptop.example.ts.net --trust-proxy` behind an HTTPS proxy that preserves Host and overwrites X-Forwarded-Proto. Keep the Hub bound to loopback. |

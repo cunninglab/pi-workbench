@@ -7,7 +7,7 @@ storage. Refreshing expired credentials is outside this experiment.
 
 ```sh
 sdk="$HOME/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js"
-ext="$PWD/packages/pi-freehand-ext/src/index.ts"
+ext="$PWD/extensions/freehand/src/index.ts"
 out=$(mktemp -d)
 node scripts/repair-loop/fake.mjs "$sdk" "$ext" "$out/fake"
 node scripts/repair-loop/summarize.mjs "$out/fake"

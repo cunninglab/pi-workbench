@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { isSessionId, resolveLiveSocketDir, type SessionId } from "../../protocol/src/index.ts";
+import { isSessionId, resolveLiveSocketDir, type SessionId } from "../../../internal/live-protocol/src/index.ts";
 import { authenticated, defaultHost, generateToken, isAllowedHost, isAllowedOrigin,
   matchesToken, readAsset } from "./security.ts";
 import { Registry, readArchivedHistory } from "./registry.ts";
@@ -60,7 +60,7 @@ input,button{display:block;width:100%;box-sizing:border-box;margin:.75rem 0;padd
 <label>Hub token<input name="token" type="password" autocomplete="current-password" required autofocus></label>
 <button>Sign in</button></form></main></html>`;
 
-const defaultWeb = path.resolve(import.meta.dirname, "../../web/public");
+const defaultWeb = path.resolve(import.meta.dirname, "../web/public");
 
 export async function createHubServer(options: HubServerOptions = {}): Promise<HubServerHandle> {
   const host = options.host ?? defaultHost;

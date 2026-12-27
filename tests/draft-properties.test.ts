@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DraftError, readCandidate } from "../packages/pi-freehand-ext/src/transcript.ts";
+import { DraftError, readCandidate } from "../extensions/freehand/src/transcript.ts";
 
 type Group = { n: number; mask: number; mixed: boolean; key: number };
 function sample(groups: Group[], ideal: boolean) {

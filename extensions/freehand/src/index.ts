@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ExtensionFactory, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
-import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../protocol/src/index.ts";
+import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../../internal/live-protocol/src/index.ts";
 import { bashOnly } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";

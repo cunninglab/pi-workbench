@@ -7,9 +7,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
-import { CallTrace } from "../packages/pi-freehand-ext/src/calltrace.ts";
-import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
+import { createShePiExtension } from "../extensions/freehand/src/index.ts";
+import { CallTrace } from "../extensions/freehand/src/calltrace.ts";
+import { resolvePiCodingAgentDist } from "../apps/session-hub/src/spawner.ts";
 
 const piSdk: any = await import(pathToFileURL(resolvePiCodingAgentDist()).href);
 const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, ModelRuntime } = piSdk;

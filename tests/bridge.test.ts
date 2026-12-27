@@ -5,8 +5,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { startBridge } from "../packages/pi-freehand-ext/src/bridge.ts";
-import { parseSessionId } from "../packages/protocol/src/index.ts";
+import { startBridge } from "../extensions/freehand/src/bridge.ts";
+import { parseSessionId } from "../internal/live-protocol/src/index.ts";
 
 async function fixture(t: TestContext, callbacks?: Partial<Parameters<typeof startBridge>[0]>) {
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "shbr-"));

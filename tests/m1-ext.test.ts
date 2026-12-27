@@ -7,9 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionFactory, SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
-import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
-import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
-import { createShePiExtension, shePiReadContextChannel, type ShePiContextView } from "../packages/pi-freehand-ext/src/index.ts";
+import { resolvePiCodingAgentDist } from "../apps/session-hub/src/spawner.ts";
+import { capture, stitch, TurnTelemetry } from "../extensions/freehand/src/transcript.ts";
+import { createShePiExtension, shePiReadContextChannel, type ShePiContextView } from "../extensions/freehand/src/index.ts";
 
 const {
   createAgentSession,
@@ -1442,7 +1442,7 @@ test("Freehand binds once after repeated discovery, inline registration, reload 
   const { mock, cwd, sm, modelRuntime, transcriptPath } = await draftSession(t, [{ text: "answer" }]);
   const agentDir = path.join(cwd, "agent");
   fs.mkdirSync(path.join(agentDir, "extensions"), { recursive: true });
-  const file = path.resolve("packages/pi-freehand-ext/src/index.ts");
+  const file = path.resolve("extensions/freehand/src/index.ts");
   fs.symlinkSync(file, path.join(agentDir, "extensions/freehand.ts"));
   const settingsManager = SettingsManager.inMemory();
   const options = { transcriptPath, runtimeDir: cwd, enableBridge: false };

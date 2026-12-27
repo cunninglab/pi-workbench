@@ -1,0 +1,80 @@
+# Pi upgrade and transcript recovery check
+
+Run this gate with the previous deployed extension, the candidate extension and
+the Pi SDK distributions in ascending release order. Use each distribution's
+absolute `dist/index.js` path. Pin and install candidate Pi in a separate
+directory. The gate creates its own persistent sessions, provider and agent
+directories on loopback. Run it outside concurrent performance measurements.
+
+For example, from a candidate worktree on the host with Pi 1.11.0 and 1.12.0
+already installed:
+
+```sh
+experiment=$(mktemp -d)
+mkdir "$experiment/previous"
+git archive 9bbd62f packages | tar -x -C "$experiment/previous"
+entry=packages/pi-freehand-ext/src/index.ts
+releases="$HOME/.pi/agent/install/releases"
+node scripts/recovery.mjs "$experiment/results" "$experiment/previous/$entry" "$PWD/$entry" \
+  "$releases/1.11.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js" \
+  "$releases/1.12.0/node_modules/@earendil-works/pi-coding-agent/dist/index.js"
+```
+
+Replace the Git revision and SDK paths at your next upgrade. The results
+directory must be new. The command exits nonzero on a failed scenario. Set
+`RECOVERY_CASE` to a regular expression against scenario labels to reproduce
+a subset. Labels include both version indexes, both version names, the
+extension combination and the failure boundary. Input hashes, Node version,
+OS version and the scenario filter are recorded in `environment.json`.
+
+## What the experiment exercises
+
+Every trial starts a fresh process with an explicit extension and a persistent
+Pi SessionManager. The loopback OpenAI Completions endpoint scripts a text
+reply followed by one Bash tool call. Bash atomically replaces the working
+transcript, appends to a side-effect file and emits a token identifying its
+result. The parent verifies the raw provider request on a new process using
+the original files in place. It snapshots the files without replacing them
+because the draft generation includes filesystem metadata.
+
+| Boundary | Required outcome |
+| --- | --- |
+| Clean quit after the edited request | The edited prefix, recorded Bash result and committed provider reply survive. |
+| Before Bash result append | The observed effect remains unique. A paired result explicitly reports the outcome unknown. The journal has no recorded Bash result. |
+| After override append | Pi completes publication from the confirmed bytes or from the consumed draft generation. |
+| After rename | Pi recovers from the complete on-disk draft with the confirmation still pending. |
+| After confirmation append | Pi uses the confirmed draft when reopening. |
+| Partial append of result, override or confirmation | Pi can continue from complete entries and an intact draft. A missing tool result follows the unknown-outcome rule. |
+| Changed file between append and reopening | The first reopen sends zero requests and gives a recoverable diagnostic. Moving the conflicting draft aside allows recovery from the journal. |
+| Idle SDK reload with a pending edit | Reload leaves the draft and journal bytes intact. The following request reflects the pending edit and retains the earlier committed reply. |
+
+The worker wraps the filesystem calls in the child process and uses
+`SIGKILL` once the target call reaches the boundary. Partial append cases
+write the first half of the actual append buffer and then kill the process.
+Each cut verifies the resulting journal state. A missing signal or cut is a
+test failure. If Pi changes its append mechanism, inspect the storage
+implementation and verify that the injection still targets the named boundary.
+
+The parent verifies one Bash effect, one call and matching result, absence of
+deleted and conflicted text, a Bash-only tool list, and preservation of the
+edited prefix. The upgrade combinations cover old→old, old→candidate and
+candidate→candidate for each Pi version, plus forward Pi upgrades with and
+without an extension upgrade. Downgrades are outside the matrix.
+
+## Evidence and scope
+
+Each scenario retains the raw request bodies, child logs, cut marker, Bash
+effect, and pre- and post-recovery journal and transcript copies. The
+`summary.json` lists individual outcomes and request counts. All data in this
+gate is synthetic.
+
+Both installed SDKs, 1.11.0 and 1.12.0, have identical `session-manager.js`
+bytes. The baseline half-write experiment exercised both implementations.
+Pi skips malformed trailing JSON and adds a newline during session open,
+leaving the partial record in the physical journal. The extension then
+uses the intact working draft and complete journal entries to recover.
+This check covers process termination and short writes with the filesystem
+still available. Host power loss, loss of both artifacts and concurrent
+session writers require different fault models. The endpoint exercises a
+single adapter and model. Run the main tests and CLI/TUI integration
+checks as separate upgrade gates.

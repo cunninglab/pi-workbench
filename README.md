@@ -13,7 +13,7 @@ Terminal-first Pi Freehand extension and optional local session Hub. [Compatibil
 
 | Scenario | How to Connect |
 | :--- | :--- |
-| Terminal-only user | Run `pi --tools bash -e packages/pi-freehand-ext/src/index.ts` directly (no daemon). |
+| Terminal-only user | Run `pi` with one installed Freehand release, or explicitly load this checkout with `pi --no-extensions --tools bash -e packages/pi-freehand-ext/src/index.ts` (no daemon). |
 | Local laptop browser | Start `npm run hub`, open printed `http://127.0.0.1:7420/?token=...`. |
 | SSH-only remote VPS | Start `npm run hub` on VPS, run `ssh -L 7420:127.0.0.1:7420 <host>`, open locally. |
 | Multi-device (Desktop + Phone) | Run `npm run hub -- --allow-host laptop.example.ts.net --trust-proxy` behind an HTTPS proxy that preserves Host and overwrites X-Forwarded-Proto. Keep the Hub bound to loopback. |
@@ -59,6 +59,7 @@ For an invalid saved draft or an orphaned native tool result, open the session f
 working view through the point of opening, including any results you want to retain. Only new
 entries after open are appended. The extension cannot tell which older rows are on disk.
 
+The Anthropic OAuth adapter spells Pi's single `bash` tool as `Bash` on the wire.
 Use one Freehand release per loader. A second discovery of the same release is supported.
 Run the Hub with the same extension sources as automatic discovery. Trust installed plugins
 to preserve the Bash loadout, draft checks and outgoing requests. Pi permits a later hook

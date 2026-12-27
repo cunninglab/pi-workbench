@@ -100,6 +100,21 @@ plugins execute trusted code. A later plugin can replace the outgoing body,
 override a cache decision or inspect the original journal. Virtual routing
 can see raw rows before Freehand. No public hook can sandbox another plugin.
 
+## Work per request
+
+1. Read the draft once if a publication exists and hash its actual bytes.
+   Decode and validate only changed content. Encountering invalid UTF-8
+   aborts before an override, just like invalid JSON.
+2. Recover the suffix after an accepted edit from Pi. Re-project when a
+   native context edit has moved the boundary. Validate pending tool pairs.
+3. Publish the next working view before dispatch. The visible array
+   omits run telemetry. It must include new user and tool rows even when the
+   operator has made no edits. Keep the intent and receipt in Pi's journal.
+4. Prepare the SDK messages with matching usage only, attach run telemetry
+   to the wire projection and let Pi handle provider conversion. Restrict
+   the converted declarations and optionally record the sanitized request.
+   The Bridge is unnecessary for terminal-only operation.
+
 ## Why keep these steps
 
 * Native Pi alone runs Bash, handles tools, retries and estimates usage, and
@@ -154,7 +169,8 @@ Pi and extension pair together. Test a copy first. Older readers can reintroduce
 the defects described above. Reverse migration of a new live session is
 outside this forward matrix. A deletion from a draft never erases old logs.
 
-Host-local raw evidence is in `../harness-research/.audit/freehand26/`.
+Host-local raw evidence is indexed in `../harness-research/.audit/freehand26/README.md`.
+It is excluded from Git. The committed runners generate fresh samples.
 The directory includes `env.log`, `baseline`, `red-*`, `proto.mjs`,
 `boundary.mjs`, the corresponding observations, and separate `recovery/`,
 `bench/` and `io/` runs. All sessions used for fault injection were synthetic.
@@ -168,7 +184,7 @@ counts were 529 and 979 respectively. The extra 450 tokens at that point
 include the replayed telemetry. Removing it would change the product.
 This one illustrative encoding excludes protocol framing and tool schemas.
 It cannot predict a provider invoice. The tokenizer is outside the project
-dependencies. Run the local probe against `bench/573c9ed-measured` (the
+dependencies. Run the local probe against `bench/d431f63-measured` (the
 directory containing `short-*-0.json.gz`) to reproduce these observations.
 
 ## Integration and falsification
@@ -218,8 +234,8 @@ confirmed the return path on both SDKs with a synthetic marker, one real
 Bash effect and a paired result on the second request. See
 `reviewer-integration/README.md` for the probe and `d431f63/review*.log`
 for the final independent runs. Real OAuth and service-side policy were
-not tested. Bedrock
-coverage stops at Pi's pre-serialization object and trace bytes.
+not tested. Bedrock coverage stops at Pi's pre-serialization object and
+trace bytes.
 Recovery and performance used streamed Chat Completions on loopback.
 
 The same review found that malformed signatures could pass local

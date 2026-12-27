@@ -52,9 +52,9 @@ The baseline profile on Pi 1.12.0 and Node 26.13.1 recorded about 87 ms attribut
 
 Reading the draft only when filesystem metadata changes can lose valid edits. On this host, a same-size rewrite preserved device, inode, mode, size, mtimeNs and ctimeNs in 9,964 of 10,000 trials. An ext4 run reproduced it in 9,550 of 10,000 trials. Both runs produced a collision on trial one. The test repeatedly opens and rewrites ordinary files. It forces no timestamp and needs no concurrent writer. Exercise the same proposed shortcut on another filesystem by passing its temporary directory to `bench-stat.mjs`. A local run with zero observed collisions cannot guarantee metadata uniqueness.
 
-## Measured results on Pi 1.12.0
+## Intermediate results on Pi 1.12.0
 
-The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. The final production sources were frozen at `573c9ed`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed between 02:11:55 and 02:15:08 UTC on 2026-12-27. The trace scenario also verified that every request produced a record with an intact response and blob references.
+The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. This run used the intermediate revision `573c9ed`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed between 02:11:55 and 02:15:08 UTC on 2026-12-27. The trace scenario also verified that every request produced a record with an intact response and blob references.
 
 | Workload | Warm median native, baseline, candidate (ms) | Baseline p95 / p99 (ms) | Candidate p95 / p99 (ms) | Warm median CPU baseline, candidate (ms) |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six a
 
 Both the main measurement and the retest shared the host with other work, including Chromium. The one-minute load average reached 9.86 during the main edits and trace workloads and at least 12.56 during the trace retest. Keep both sets of rows as observations under shared load.
 
-Median cold time to first request on the short workload was 974 ms native, 1,048 ms baseline and 1,056 ms candidate. Median idle reload was 1.25, 1.87 and 2.00 ms respectively. On the large workload, median peak RSS was 207, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. In both the preliminary and final comparison, the long and large workload medians improved while continuous Bash and large tool output medians increased. The short and image workload changes had mixed directions across the two comparisons.
+Median cold time to first request on the short workload was 974 ms native, 1,048 ms baseline and 1,056 ms candidate. Median idle reload was 1.25, 1.87 and 2.00 ms respectively. On the large workload, median peak RSS was 207, 286 and 292 MiB, and median warm logical I/O was about 1.0 KiB / 1.06 MB read/write native versus 1.13 MB / 2.20 MB for both extension versions. The ordinary draft still receives a complete atomic publication before every model request. Its I/O grows with draft size. In both intermediate comparisons, the long and large workload medians improved while continuous Bash and large tool output medians increased. The short and image workload changes had mixed directions across the two comparisons.
 
 Both extension versions sent the same request after normalizing the synthetic path and elapsed seconds. On the short workload they sent 5,244 bytes on the final request versus 3,928 bytes from native Pi. This difference includes the Freehand prompt and turn telemetry. The mock provider supplies fixed token usage, so the comparison establishes the wire cost in bytes and prefix stability.
 
@@ -91,3 +91,28 @@ The retest ran between 02:15:39 and 02:16:24 UTC with five fresh processes per v
 | trace | 10.29 / 15.28 / 15.25 | 41.85 / 65.03 | 35.91 / 79.58 | 12.57 / 11.90 |
 
 The baseline and candidate edit processes all finished in 1.19–1.29 seconds. The trace processes finished in 1.24–3.48 seconds as one-minute host load climbed from 8.19 to at least 12.56. Trace medians in the retest were nearly equal. Trace tail latency remained noisy, and the retest could not establish performance on an idle host. Original results and per-process load readings are under `../harness-research/.audit/freehand26/bench/573c9ed-quiet-retest/`.
+
+### Longer continuous Bash retest
+
+A separate run compared `9bbd62f` and intermediate `573c9ed` with eight processes per revision and sixteen turns per process. All 16 processes and 1,024 provider requests passed between 02:17:37 and 02:18:23 UTC. The warm wall-clock median was 60.65 ms for the baseline and 60.68 ms for the candidate. Warm CPU medians were 39.84 and 40.76 ms. Wall-clock p95 was 122.04 and 128.87 ms, and p99 was 162.89 and 212.19 ms. The observed median increase from the five-run comparison did not recur in this retest. The high percentiles still varied. The one-minute host load average reached 10.88. The environment, samples and provider requests are under `../harness-research/.audit/freehand26/bench/tools-repeat/`.
+
+## Full comparison at `b7b2ffa`
+
+The later comparison repeated all eight workloads on Pi 1.12.0 against the same `9bbd62f` baseline. It used an isolated Git archive of `b7b2ffa` and the same runner settings as the previous full comparison. All 115 processes and 2,460 provider requests passed between 02:24:29 and 02:27:27 UTC on 2026-12-27. Every requested trace record and blob reference was present. Measured one-minute host load ranged from 1.89 to 3.23.
+
+| Workload | Warm median native, baseline, candidate (ms) | Baseline p95 / p99 (ms) | Candidate p95 / p99 (ms) | Warm median CPU baseline, candidate (ms) |
+| --- | --- | --- | --- | --- |
+| short | 5.04 / 5.54 / 5.19 | 15.24 / 18.22 | 16.98 / 22.13 | 14.10 / 13.11 |
+| long | 14.59 / 17.38 / 16.54 | 43.32 / 44.48 | 41.69 / 46.91 | 28.23 / 29.28 |
+| large | 16.05 / 25.86 / 22.53 | 36.65 / 43.52 | 41.37 / 49.06 | 26.01 / 25.04 |
+| tools | 43.26 / 48.12 / 48.34 | 72.50 / 83.61 | 65.72 / 70.99 | 50.54 / 49.49 |
+| tool-output | 59.05 / 78.95 / 80.29 | 112.48 / 120.84 | 130.47 / 145.74 | 72.83 / 72.98 |
+| image | 52.07 / 46.72 / 46.89 | 76.37 / 78.17 | 70.28 / 75.88 | 69.87 / 68.69 |
+| edits | — / 5.57 / 5.51 | 19.24 / 22.25 | 21.11 / 26.04 | 12.67 / 11.99 |
+| trace | 4.47 / 5.97 / 5.99 | 19.44 / 25.73 | 16.54 / 22.20 | 14.30 / 14.56 |
+
+The 1 MiB history median improved by 3.33 ms while its p95 and p99 increased. Ordinary Bash and trace medians were nearly equal. Large tool output had a slightly higher median and larger tail increase. The 55 warm turns per variant in each workload share five process histories. The observed percentiles describe this sample.
+
+Median cold time to first request on the short workload was 956 ms native, 1,060 ms baseline and 1,053 ms candidate. Median reload time was 1.25, 1.84 and 1.87 ms respectively. On the large workload, peak RSS medians were 218, 289 and 287 MiB. The two extension versions each performed approximately 1.13 MB of logical reads and 2.20 MB of logical writes per warm turn on that workload. Requests from both extension versions matched once the synthetic path and elapsed seconds were normalized.
+
+The uninstrumented comparison applies to `b7b2ffa`. The CPU profiles and 220-turn memory series above remain measurements of `573c9ed`. Environment fingerprints, samples, extrema and compressed request bodies for this comparison are under `../harness-research/.audit/freehand26/bench/b7b2ffa-measured/`.

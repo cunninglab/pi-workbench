@@ -16,7 +16,7 @@ git archive d34db62abfa8ae768e824813ea2a5dd91f583a87 packages |
 
 node scripts/bench-pi.mjs --sdk "$sdk" \
   --baseline "$baseline/packages/pi-freehand-ext/src/index.ts" \
-  --candidate "$PWD/packages/pi-freehand-ext/src/index.ts" \
+  --candidate "$PWD/extensions/freehand/src/index.ts" \
   --out "$scratch/measured" --scratch "$scratch" \
   --runs 5 --turns 12 --bodies --pair-prompt
 ```

@@ -11,5 +11,5 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["packages/**/*.ts", "tests/**/*.ts"]
+  "include": ["extensions/freehand/**/*.ts", "internal/**/*.ts", "apps/**/*.ts", "tests/**/*.ts"]
 }

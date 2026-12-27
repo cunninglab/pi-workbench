@@ -1,10 +1,10 @@
-import { checkLiveDir } from "../../protocol/src/live-dir.ts";
+import { checkLiveDir } from "../../../internal/live-protocol/src/live-dir.ts";
 import { lstatSync, unlinkSync } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { isSessionId, parseHubCommand, parseSessionDescriptor,
-  type HubEvent, type SessionDescriptor, type SessionId } from "../../protocol/src/index.ts";
+  type HubEvent, type SessionDescriptor, type SessionId } from "../../../internal/live-protocol/src/index.ts";
 
 async function readArchive(sessionFile: string, messages?: unknown[]): Promise<SessionDescriptor | undefined> {
   const file = await open(sessionFile);

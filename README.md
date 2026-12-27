@@ -1,26 +1,34 @@
-# she-pi
+# Pi Workbench
 
-Terminal-first Pi Freehand extension and optional local session Hub. [Compatibility and upgrade checks](docs/freehand.md) cover Pi 1.11.0 and 1.12.0.
+Use Freehand in a terminal without a daemon. Add Sidechat for separate questions or start Session Hub to use a browser. Each has its own version and local release directory. [Build, verify and switch versions](docs/releases.md).
 
-## Architecture (Four Decoupled Layers)
+| Component | Responsibility |
+| --- | --- |
+| [Freehand](extensions/freehand) | Pi runs tools and keeps the session journal. Freehand accepts edits, limits the main model to Bash and provides a [confirmed view](docs/freehand.md#local-context-view). |
+| [Sidechat](extensions/sidechat) | A terminal panel with its own draft and history. It needs one provider of the confirmed view. It cannot run tools. |
+| [Session Hub](apps/session-hub) | An optional loopback server with a [Web client](apps/session-hub/web). It discovers live sessions over Unix sockets, lists archives and can start a headless owner. |
 
-1. **Agent Runtime (`packages/pi-freehand-ext`)**: Runs inside standard `pi` (fullscreen TUI or headless). Enforces `bash` as the sole model-declared tool, exposes an editable `{transcript_path}` JSON file with schema validation and Prompt Cache prefix preservation, supports image attachments (both human upload and model-inserted local paths), and publishes a local Unix domain socket bridge (`$XDG_RUNTIME_DIR/she-pi/live/<id>.sock`). Works 100% standalone without any daemon.
-2. **Optional Session Hub (`packages/hub`)**: Local daemon binding to `127.0.0.1` by default. Discovers live TUI sessions via Unix sockets, indexes `~/.pi/agent/sessions/` history, spawns headless Pi sessions on demand, and serves an authenticated HTTP + SSE API (`Last-Event-ID` resume, bearer/cookie token, `Host`/`Origin` CSRF and DNS-rebinding guards).
-3. **Network Transport (External, User's Choice)**: No built-in VPN or relay server. Use direct loopback locally, `ssh -L` for any remote VPS, Tailscale Serve / WireGuard for multi-device desktop + mobile access, or Caddy / Cloudflare Access behind your own domain.
-4. **Responsive Web/PWA Client (`packages/web`)**: Self-contained static UI served by `harness-hub`. Adapts across desktop (3-pane) and mobile (single-column drawer + touch composer + photo picker). Uses sealed-block incremental Markdown and collapsed fixed-row virtualized tool cards for smooth 10,000+ line reading at 0 ms local scroll RTT.
+The Hub and Freehand each carry the [live protocol](internal/live-protocol). The Hub also carries a fixed Freehand factory. It does not load terminal or project extensions. See [why the packages share a repository](docs/adr/0001-pi-workbench.md) and the [glossary](GLOSSARY.md).
 
-## Deployment Modes
+## Use Sidechat
 
-| Scenario | How to Connect |
-| :--- | :--- |
-| Terminal-only user | Run `pi` with one installed Freehand release, or explicitly load this checkout with `pi --no-extensions --tools bash -e packages/pi-freehand-ext/src/index.ts` (no daemon). |
-| Local laptop browser | Start `npm run hub`, open printed `http://127.0.0.1:7420/?token=...`. |
-| SSH-only remote VPS | Start `npm run hub` on VPS, run `ssh -L 7420:127.0.0.1:7420 <host>`, open locally. |
-| Multi-device (Desktop + Phone) | Run `npm run hub -- --allow-host laptop.example.ts.net --trust-proxy` behind an HTTPS proxy that preserves Host and overwrites X-Forwarded-Proto. Keep the Hub bound to loopback. |
+Press **Alt+/** to open the panel. Type `/btw question` or `/side question` in the main editor to ask immediately. Use `$skill` or a prompt template in the panel. Press **Alt+Enter** to send in the background. **PgUp** and **PgDn** scroll. **Alt+C** copies the full Markdown answer. **Esc** returns to the main editor. **Alt+M** moves a single line into an empty main editor for you to review. It does not send the line.
 
-Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Repeat `--allow-host` to add to comma-separated `SHE_PI_ALLOW_HOSTS`. Each browser origin must match the request host and port. Enable `--trust-proxy` or `SHE_PI_TRUST_PROXY=1` only when the proxy controls the forwarded protocol header.
+Each side request sends confirmed evidence to the same physical model. It can include commands, results and permitted images. A missing, ambiguous or unconfirmed view blocks the request. After an accepted main edit, the next question starts fresh. Replies never enter the main session automatically. Save any side drafts or answers before reloading Pi.
 
-Pi exposes installed skills through `/skill:<name>`. For example, invoke the pstack why skill with `/skill:why PROBE` in Pi.
+## Develop locally
+
+Use Node 22.19 or later and an installed Pi SDK. See the [upgrade checks](docs/freehand.md) for the full Linux test environment. These commands use the development tree. Do not use its paths in a permanent installation.
+
+```sh
+npm ci --ignore-scripts
+npm test
+pi --no-extensions --no-mcp --tools bash -e ./extensions/freehand/src/index.ts -e ./extensions/sidechat/src/index.ts
+```
+
+Omit the second `-e` to run Freehand alone. Run `npm run hub` in a separate terminal to open the Web client. Use the printed local URL. Keep that URL private.
+
+Keep the Hub on loopback. `--host` accepts `127.0.0.1`, `localhost` or `::1`. `--port` overrides `SHE_PI_PORT`. For SSH forwarding, run `ssh -L 7420:127.0.0.1:7420 <host>`. For an HTTPS proxy, add `--allow-host` for each external host. Enable `--trust-proxy` only if the proxy preserves Host and overwrites X-Forwarded-Proto. The Hub does not provide external transport.
 
 ## Transcript edits (Pi 1.12.0)
 
@@ -70,8 +78,7 @@ working view through the point of opening, including any results you want to ret
 entries after open are appended. The extension cannot tell which older rows are on disk.
 
 The Anthropic OAuth adapter spells Pi's single `bash` tool as `Bash` on the wire.
-Use one Freehand release per loader. A second discovery of the same release is supported.
-Run the Hub with the same extension sources as automatic discovery. Trust installed plugins
+Use one Freehand release per loader. Trust installed terminal plugins
 to preserve the Bash loadout, draft checks and outgoing requests. Pi permits a later hook
 to change an earlier hook's result.
 

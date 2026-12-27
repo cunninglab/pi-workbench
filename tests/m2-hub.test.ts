@@ -1,5 +1,5 @@
 import test from "node:test";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -8,13 +8,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
-import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
-import { Registry } from "../packages/hub/src/registry.ts";
-import { startBridge } from "../packages/pi-freehand-ext/src/bridge.ts";
-import { parseSessionId, type HubEvent } from "../packages/protocol/src/index.ts";
-import { isAllowedOrigin } from "../packages/hub/src/security.ts";
-import { createHubServer, type HeadlessSessionOptions } from "../packages/hub/src/server.ts";
+import { resolvePiCodingAgentDist } from "../apps/session-hub/src/spawner.ts";
+import { createShePiExtension } from "../extensions/freehand/src/index.ts";
+import { Registry } from "../apps/session-hub/src/registry.ts";
+import { startBridge } from "../extensions/freehand/src/bridge.ts";
+import { parseSessionId, type HubEvent } from "../internal/live-protocol/src/index.ts";
+import { isAllowedOrigin } from "../apps/session-hub/src/security.ts";
+import { createHubServer, type HeadlessSessionOptions } from "../apps/session-hub/src/server.ts";
 
 const {
   createAgentSession,
@@ -113,6 +113,7 @@ function httpRequest(opts: http.RequestOptions, body?: string): Promise<{ status
 }
 
 test("M2.1 security boundary: loopback bind, auth token/cookie exchange, Host DNS-rebinding & Origin CSRF guards", async (t) => {
+  await assert.rejects(createHubServer({ host: "not-loopback.invalid", port: 0 }), TypeError);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-m2-sec-"));
   const webDir = path.join(tmp, "web");
   fs.mkdirSync(webDir, { recursive: true });
@@ -439,7 +440,13 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
   const agentDir = path.join(tmp, "agent");
   fs.mkdirSync(agentDir);
   fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ enabledModels: ["other/extra", "other/extra"] }));
-  execFileSync("bash", ["scripts/install-pi-ext.sh", "--apply"], { env: { ...process.env, PI_CODING_AGENT_DIR: agentDir } });
+  const extensions = path.join(agentDir, "extensions");
+  const marker = path.join(tmp, "terminal-extension-loaded");
+  fs.mkdirSync(extensions);
+  fs.writeFileSync(path.join(extensions, "terminal.ts"), `
+    import { writeFileSync } from "node:fs";
+    export default function terminal() { writeFileSync(${JSON.stringify(marker)}, "loaded"); }
+  `);
   const hub = await createHubServer({
     host: "127.0.0.1",
     port: 0,
@@ -501,6 +508,8 @@ test("M2.3 archived session indexing and on-demand headless session spawn via PO
   }
   assert.equal(mock.captured.length, 1);
   assert.ok(JSON.stringify(mock.captured[0].messages).includes("Ping headless worker"));
+  assert.deepEqual(mock.captured[0].tools.map((tool: { function: { name: string } }) => tool.function.name), ["bash"]);
+  assert.equal(fs.existsSync(marker), false, "headless sessions must not load terminal extensions");
 });
 
 function testBridge(runtimeDir: string, id: ReturnType<typeof parseSessionId>) {
@@ -584,7 +593,7 @@ test("M5 a new tab receives partial text, thinking and completed tool commands",
 
 test("M5 CLI flags and SIGTERM close an active Pi owner cleanly", { timeout: 15000 }, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-cli-"));
-  const child = spawn(process.execPath, ["packages/hub/src/cli.ts", "--port", "0", "--host", "127.0.0.1",
+  const child = spawn(process.execPath, ["apps/session-hub/src/cli.ts", "--port", "0", "--host", "127.0.0.1",
     "--allow-host", "a.test", "--allow-host", "b.test", "--trust-proxy"], {
     env: { ...process.env, PI_OFFLINE: "1", SHE_PI_PI_DIST: resolvePiCodingAgentDist(), PI_CODING_AGENT_DIR: dir,
       SHE_PI_RUNTIME_DIR: dir, SHE_PI_TOKEN: "local-test", SHE_PI_PORT: "invalid" },

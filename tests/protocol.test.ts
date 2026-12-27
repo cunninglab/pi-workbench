@@ -7,7 +7,7 @@ import {
   parseSessionDescriptor,
   parseSessionId,
   resolveLiveSocketDir,
-} from "../packages/protocol/src/index.ts";
+} from "../internal/live-protocol/src/index.ts";
 
 test("SessionId brand guard rejects path traversal and accepts valid ids", () => {
   assert.equal(isSessionId("abc-123_45.6"), true);

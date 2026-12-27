@@ -17,7 +17,7 @@ const mutations = [
   ["retry limit", "index", "++attempts > 3", "++attempts > 4", "Freehand repair keeps", "5 !== 4"],
 ];
 try {
-  for (const tree of ["tests", "packages", "package.json"]) fs.cpSync(path.join(root, tree), path.join(dir, tree), { recursive: true });
+  for (const tree of ["tests", "extensions", "internal", "apps", "package.json"]) fs.cpSync(path.join(root, tree), path.join(dir, tree), { recursive: true });
   const run = pattern => spawnSync(process.execPath, ["--test", "--test-reporter=spec", "--test-name-pattern=" + pattern,
     "tests/draft-properties.test.ts", "tests/m1-ext.test.ts"], {
     cwd: dir, encoding: "utf8", timeout: 60000,
@@ -27,7 +27,7 @@ try {
   assert.equal(green.status, 0, green.stdout + green.stderr);
   assert.match(green.stdout, /pass 4\b/);
   for (const [name, module, original, replacement, pattern, failure] of mutations) {
-    const file = path.join(dir, "packages/pi-freehand-ext/src", module + ".ts");
+    const file = path.join(dir, "extensions/freehand/src", module + ".ts");
     const source = fs.readFileSync(file, "utf8");
     assert.equal(source.split(original).length, 2, name);
     fs.writeFileSync(file, source.replace(original, replacement));

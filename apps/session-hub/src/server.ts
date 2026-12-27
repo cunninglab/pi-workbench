@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { isSessionId, resolveLiveSocketDir, type SessionId } from "../../protocol/src/index.ts";
+import { isSessionId, resolveLiveSocketDir, type SessionId } from "../../../internal/live-protocol/src/index.ts";
 import { authenticated, defaultHost, generateToken, isAllowedHost, isAllowedOrigin,
   matchesToken, readAsset } from "./security.ts";
 import { Registry, readArchivedHistory } from "./registry.ts";
@@ -53,17 +53,18 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 const login = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in to she-pi</title>
+<title>Sign in to Pi Workbench</title>
 <style>body{font:1rem system-ui;color-scheme:light dark;margin:15vh auto;padding:1rem;max-width:22rem}
 input,button{display:block;width:100%;box-sizing:border-box;margin:.75rem 0;padding:.8rem;font:inherit}</style>
-<main><h1>she-pi</h1><form method="GET" action="/">
+<main><h1>Pi Workbench</h1><form method="GET" action="/">
 <label>Hub token<input name="token" type="password" autocomplete="current-password" required autofocus></label>
 <button>Sign in</button></form></main></html>`;
 
-const defaultWeb = path.resolve(import.meta.dirname, "../../web/public");
+const defaultWeb = path.resolve(import.meta.dirname, "../web/public");
 
 export async function createHubServer(options: HubServerOptions = {}): Promise<HubServerHandle> {
-  const host = options.host ?? defaultHost;
+  const host = options.host === "localhost" ? defaultHost : options.host ?? defaultHost;
+  if (host !== defaultHost && host !== "::1") throw new TypeError("Use a loopback address for the Hub");
   const token = options.token ?? generateToken();
   // RFC 6265 cookie-octet, since the bootstrap cookie carries the token verbatim.
   if (!/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/.test(token)) {

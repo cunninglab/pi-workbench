@@ -1,0 +1,8 @@
+{
+  "name": "pi-session-hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/cli.ts",
+  "engines": { "node": ">=22.19.0" }
+}

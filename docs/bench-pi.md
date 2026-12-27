@@ -9,12 +9,12 @@ pi_dist="$HOME/.pi/agent/install/releases/1.12.0/node_modules/@earendil-works/pi
 
 node scripts/bench-pi.mjs --sdk "$pi_dist" \
   --baseline "$baseline/packages/pi-freehand-ext/src/index.ts" \
-  --candidate packages/pi-freehand-ext/src/index.ts \
+  --candidate extensions/freehand/src/index.ts \
   --out .audit/freehand26/bench/measured --runs 5 --turns 12 --bodies
 
 node scripts/bench-pi.mjs --sdk "$pi_dist" \
   --baseline "$baseline/packages/pi-freehand-ext/src/index.ts" \
-  --candidate packages/pi-freehand-ext/src/index.ts \
+  --candidate extensions/freehand/src/index.ts \
   --out .audit/freehand26/bench/profile --runs 1 --turns 12 --scenarios large,long --profiles
 
 node scripts/bench-profile.mjs .audit/freehand26/bench/profile/*.cpuprofile

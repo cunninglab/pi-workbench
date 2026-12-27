@@ -59,15 +59,16 @@ npm run check:pi -- "$next"
 ```
 
 1. Compare the installed CLI's package version to the actual SDK resolved
-   by `packages/hub/src/spawner.ts`. Explicit `SHE_PI_PI_DIST` wins over
+   by `apps/session-hub/src/spawner.ts`. Explicit `SHE_PI_PI_DIST` wins over
    the managed release. The original README/package metadata said 1.10.0.
    Neither specified development dependencies nor an SDK type resolution.
    The release pointer, installed Pi packages and npm stable label all
    reported 1.12.0 on 2026-12-26. The adjacent local install was 1.11.0.
 2. The check command resolves the SDK's ESM dependencies, requires matching
-   versions of coding-agent, agent-core and ai, and binds strict TypeScript
-   to their actual declarations. It uses a temporary home and a symlink to
-   this checkout. It runs `npm test`, then a real bundled CLI through PTY
+   versions of coding-agent, agent-core, ai and tui, and binds strict TypeScript
+   to their actual declarations. It uses a temporary home and read-only packages
+   staged from the working tree. Sidechat runs under the Pi loader, so its
+   strict type check allows TypeScript constructor parameter properties. It runs `npm test`, then a real bundled CLI through PTY
    discovery, pending edit, idle reload, session replacement, shutdown and
    explicit print mode. A type error, unexpected transport or leaked listener
    fails the check. Save stdout and stderr. A standalone test run does not

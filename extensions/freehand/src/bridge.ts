@@ -1,4 +1,4 @@
-import { checkLiveDir } from "../../protocol/src/live-dir.ts";
+import { checkLiveDir } from "../../../internal/live-protocol/src/live-dir.ts";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -10,7 +10,7 @@ import {
   type HubEvent,
   type SessionDescriptor,
   type ThinkingLevelValue,
-} from "../../protocol/src/index.ts";
+} from "../../../internal/live-protocol/src/index.ts";
 
 type WithoutSequence<T> = T extends HubEvent ? Omit<T, "seq"> : never;
 type BridgeEvent = WithoutSequence<HubEvent>;

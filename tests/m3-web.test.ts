@@ -5,7 +5,7 @@ import path from "node:path";
 import vm from "node:vm";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
-const WEB_DIR = path.join(ROOT, "packages/web/public");
+const WEB_DIR = path.join(ROOT, "apps/session-hub/web/public");
 const FIXTURES = JSON.parse(
   fs.readFileSync(path.join(ROOT, "tests/fixtures/markdown-edge-cases.json"), "utf8"),
 ) as Array<{
@@ -16,7 +16,7 @@ const FIXTURES = JSON.parse(
   mustNotContain: string[];
 }>;
 
-test("M3.1 packages/web/public contains required PWA & client assets", () => {
+test("M3.1 apps/session-hub/web/public contains required PWA & client assets", () => {
   for (const file of ["index.html", "md.js", "vlist.js", "app.js", "styles.css", "manifest.json", "icon.svg"]) {
     assert.equal(fs.existsSync(path.join(WEB_DIR, file)), true, `Missing required asset: ${file}`);
   }

@@ -1,7 +1,7 @@
 {
-  "name": "she-pi",
-  "short_name": "she-pi",
-  "description": "Transport-agnostic daily Agent Harness with a responsive Web/PWA client.",
+  "name": "Pi Workbench",
+  "short_name": "Pi Workbench",
+  "description": "View and control local Pi sessions through Session Hub.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

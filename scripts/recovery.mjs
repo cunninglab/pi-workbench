@@ -20,10 +20,11 @@ const sdks = sdkFiles.map(file => ({
 const orchestrator = fileURLToPath(import.meta.url);
 const worker = fileURLToPath(new URL("./recovery-worker.mjs", import.meta.url));
 const selection = new RegExp(process.env.RECOVERY_CASE ?? "");
-const sources = [oldFile, newFile].flatMap(file => [
-  ...fs.readdirSync(path.dirname(file)).filter(name => name.endsWith(".ts")).map(name => path.resolve(file, "..", name)),
-  path.resolve(file, "../../../protocol/src/index.ts"),
-]);
+const sources = [oldFile, newFile].flatMap(file => {
+  const protocol = path.resolve(file, "../../../../internal/live-protocol/src");
+  return [path.dirname(file), fs.existsSync(protocol) ? protocol : path.resolve(file, "../../../protocol/src")]
+    .flatMap(dir => fs.readdirSync(dir).filter(name => name.endsWith(".ts")).map(name => path.join(dir, name)));
+});
 fs.writeFileSync(path.join(output, "environment.json"), JSON.stringify({
   sdks, oldFile, newFile, node: process.version, os: os.release(), arch: process.arch,
   startedAt: new Date().toISOString(), selection: selection.source,

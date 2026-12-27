@@ -1463,7 +1463,7 @@ test("An identical new message after native omissions cannot stand in for a jour
   await session.prompt("REPEATED");
   const users = sm.getBranch().filter(e => e.type === "message" && e.message.role === "user");
   const last = users.at(-1)!;
-  assert.ok(last.type === "message");
+  assert.ok(last.type === "message" && last.message.role === "user");
   for (const row of sm.getBranch()) {
     if (row.type === "message" && row.message.role !== "system") sm.appendContextEdit(row.id, null);
   }
@@ -1473,4 +1473,25 @@ test("An identical new message after native omissions cannot stand in for a jour
   session.refreshContext();
   await session.prompt("NEXT");
   assert.match(JSON.stringify(mock.captured.at(-1)!.body.messages), /KEPT.*NEW_A.*NEW_B.*REPEATED.*NEXT/);
+});
+
+test("Compaction retains a projected user when an identical later row was omitted", async t => {
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }]);
+  const session = await open(sm);
+  await session.prompt("OLD ".repeat(2000));
+  fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "CLEAN ".repeat(500), timestamp: 1 }]));
+  await session.prompt("ADOPT");
+  const answer = sm.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  assert.ok(answer.type === "message" && answer.message.role === "assistant");
+  const user = { role: "user", content: "DISTINCT_NEW", timestamp: 1 } as const;
+  sm.appendMessage(user);
+  sm.appendMessage({ ...answer.message, content: [{ type: "text", text: "MID_ONLY" }] });
+  sm.appendContextEdit(sm.appendMessage({ ...user }), null);
+  sm.appendMessage({ ...answer.message, content: [{ type: "text", text: "END ".repeat(200) }] });
+  session.refreshContext();
+  await session.compact();
+  await session.prompt("NEXT");
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /DISTINCT_NEW.*MID_ONLY.*END.*NEXT/);
+  assert.doesNotMatch(wire, /OLD /);
 });

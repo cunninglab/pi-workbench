@@ -1395,23 +1395,35 @@ test("In-memory Pi reload must consume the pending edit exactly once", async t =
   assert.doesNotMatch(body, /REMOVE/);
 });
 
-for (const api of ["pi-messages", "google-generative-ai", "anthropic-messages", "openai-responses", "openai-completions"]) {
-  test(`Only Bash reaches ${api} after an earlier plugin adds a tool`, async t => {
+for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages", "anthropic-oauth", "openai-responses", "openai-completions"]) {
+  const oauth = format === "anthropic-oauth";
+  const api = oauth ? "anthropic-messages" : format;
+  test(`Only Bash reaches ${format} after an earlier plugin adds a tool`, async t => {
     const { cwd, sm, mock, modelRuntime } = await draftSession(t, [{ reject: true }]);
     const agentDir = path.join(cwd, "agent");
     const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
-    const model = { ...makeMockModel(mock.url), api, provider: "probe" };
-    modelRuntime.registerProvider(model.provider, { baseUrl: mock.url, apiKey: "local-only", api, models: [model] });
+    const model = { ...makeMockModel(mock.url), api, provider: "probe",
+      ...(api === "openai-completions" && { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } }) };
+    const apiKey = oauth ? "sk-ant-" + "oat-synthetic-local-fixture" : "local-only";
+    modelRuntime.registerProvider(model.provider, { baseUrl: mock.url, apiKey, api, models: [model] });
     let injected = false;
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
       extensionFactories: [
+        (pi: ExtensionAPI) => {
+          if (api === "openai-completions") pi.on("context_with_system", ({ messages }) => {
+            messages.push({ role: "system", content: "", timestamp: Date.now(),
+              toolsAdded: [{ name: "unexpected", description: "fixture", parameters: { type: "object", properties: {} } }] });
+            return { messages };
+          });
+        },
         (pi: ExtensionAPI) => pi.on("before_provider_request", ({ payload }) => {
           const p = payload as any;
           const tools = p.context?.messages?.[0]?.toolsAdded ?? p.config?.tools?.[0]?.functionDeclarations ?? p.tools;
           const extra = structuredClone(tools[0]);
           (extra.function ?? extra).name = "unexpected";
           tools.push(extra);
-          if (api === "openai-completions") p.messages.push({ role: "system", tools: [extra] });
+          if (api === "openai-completions") assert.ok(p.messages.some((m: any) => m.tools?.length));
+          if (api === "anthropic-messages") tools.push({ ...extra, name: oauth ? "bash" : "Bash" });
           if (api === "openai-responses") p.input.push({ type: "tool_search_output", tools: [extra] });
           if (api === "anthropic-messages") p.messages.push({ role: "system", content: [
             { type: "text", text: "KEEP_TEXT" },
@@ -1431,8 +1443,9 @@ for (const api of ["pi-messages", "google-generative-ai", "anthropic-messages", 
     assert.equal(mock.captured.length, 1, session.messages.at(-1)?.errorMessage);
     const wire = mock.captured[0]!.body;
     const tools = (wire.context?.messages?.[0]?.toolsAdded ?? wire.tools).flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
-    assert.deepEqual(tools.map((tool: any) => tool.name), ["bash"]);
+    assert.deepEqual(tools.map((tool: any) => tool.name), [oauth ? "Bash" : "bash"]);
     assert.doesNotMatch(JSON.stringify(wire), /unexpected/);
+    if (api === "openai-completions") assert.ok(wire.messages.every((row: any) => row.role !== "system" || row.content));
     if (api === "anthropic-messages") assert.match(JSON.stringify(wire), /KEEP_TEXT/);
   });
 }

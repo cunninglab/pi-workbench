@@ -679,7 +679,8 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: Exte
   return { cwd, transcriptPath, mock, sm, open, modelRuntime };
 }
 
-for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad-signature", "assistant-image", "bad-custom", "system"] as const) {
+for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad-signature",
+  "bad-text-signature", "bad-call-signature", "assistant-image", "bad-custom", "system"] as const) {
   test(`M1 draft ${mode}: preserve receipts and send only authorized content`, async t => {
     const edit = {
       metadata: `rows[1].usage = {totalTokens: 999999}; rows[0] = {timestamp: rows[0].timestamp, content: rows[0].content, role: "user"};`,
@@ -688,6 +689,9 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad
       "assistant-image": `rows[1].content = [{type: "image", mimeType: "image/png", data: "${TINY_PNG_BASE64}"}];`,
       "bad-custom": `rows.push({role: "custom", content: null, customType: "bad-custom"});`,
       system: `rows.push({role: "system", content: "draft-system"});`,
+      "bad-text-signature": `rows[1].content[0].textSignature = ["bad-text-signature"];`,
+      "bad-call-signature": `rows[1].content.push({type:"toolCall", name:"bash", id:"bad-call-signature", arguments:{command:"true"}, thoughtSignature:{}});
+        rows.splice(2, 0, {role:"toolResult", toolName:"bash", toolCallId:"bad-call-signature", content:[], isError:false});`,
       "bad-signature": `rows[1].content = [{type: "thinking", thinking: "bad-signature", thinkingSignature: true}];`,
       "bad-text": `rows[1].content = [{type: "text", data: "bad-text"}];`,
       unpaired: `rows.push({role:"toolResult", toolCallId:"unknown", content:[]});`,
@@ -712,6 +716,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad
       assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
       assert.equal(overrides.length, 0);
       const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/, "bad-signature": /bad-signature/,
+        "bad-text-signature": /bad-text-signature/, "bad-call-signature": /bad-call-signature/,
         "assistant-image": /image\/png/, "bad-custom": /bad-custom/, system: /draft-system/ };
       assert.match(fs.readFileSync(transcriptPath, "utf8"), marker[mode]);
       await assert.rejects(session.compact(), /Compaction cancelled/);

@@ -236,6 +236,13 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
           (block.type === "thinking" && typeof block.thinking !== "string")) {
         throw new Error(`Invalid text at message ${index}`);
       }
+      // Provider signatures are opaque strings. Never commit a value of a
+      // different type that an adapter cannot consume on the next request.
+      if ((block.type === "thinking" && block.thinkingSignature !== undefined && typeof block.thinkingSignature !== "string") ||
+          (block.type === "text" && block.textSignature !== undefined && typeof block.textSignature !== "string") ||
+          (block.type === "toolCall" && block.thoughtSignature !== undefined && typeof block.thoughtSignature !== "string")) {
+        throw new Error(`Invalid signature at message ${index}`);
+      }
       if (block.type === "image_file") {
         if (source === "saved") throw new Error("Saved image must already be expanded");
         return readImage(block.path, cwd);

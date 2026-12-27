@@ -4,7 +4,8 @@
 
 - Local main fast-forwarded from `9bbd62f` to `52ef073`. Its runtime matches `d431f63`. The global extension still links to this checkout. Unmodified Pi 1.12.0, Node 26.13.1. Local deployment only.
 - Restarted she-pi-hub.service once after verification. The new process read all five extension sources and listened only on 127.0.0.1:7420. Authenticated sessions returned 200, unauthenticated 401. All 19 previous IDs and the attached TUI process and socket survived the restart.
-- New Pi sessions and the Hub use the release. The existing TUI is streaming with the previous code. Its one-time reload is waiting for an idle turn and empty editor.
+- New Pi sessions, the Hub and the previously attached TUI use the release. After the original turn finished, a verified idle /reload displayed success and read all five sources. The PID and session ID stayed the same, the socket was replaced, and journal and draft hashes matched immediately before and after the successful reload.
+- Operational incident. Herdr send wrapped /reload as a user message. The extra turn ran four read-only Bash commands and finished before the stop key arrived. Pi reported $0.41042 in usage. No history was erased. For a Pi slash command, use literal keys in an empty editor and verify the built-in completion before Enter. See confirmed.log and rollback.md in the private rollout directory.
 
 ## Checks and recovery
 

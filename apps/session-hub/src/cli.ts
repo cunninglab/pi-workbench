@@ -25,8 +25,8 @@ const hub = await createHubServer({
 const addr = `http://${hub.host === "::1" ? "[::1]" : hub.host}:${hub.port}`;
 console.log(
   process.env.SHE_PI_TOKEN
-    ? `she-pi hub listening on ${addr} (using configured SHE_PI_TOKEN)`
-    : `she-pi hub listening on ${addr}/?token=${hub.token}`,
+    ? `Pi Workbench Hub listening on ${addr} (using configured SHE_PI_TOKEN)`
+    : `Pi Workbench Hub listening on ${addr}/?token=${hub.token}`,
 );
 
 let closing = false;

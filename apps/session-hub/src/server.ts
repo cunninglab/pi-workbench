@@ -53,10 +53,10 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 
 const login = `<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in to she-pi</title>
+<title>Sign in to Pi Workbench</title>
 <style>body{font:1rem system-ui;color-scheme:light dark;margin:15vh auto;padding:1rem;max-width:22rem}
 input,button{display:block;width:100%;box-sizing:border-box;margin:.75rem 0;padding:.8rem;font:inherit}</style>
-<main><h1>she-pi</h1><form method="GET" action="/">
+<main><h1>Pi Workbench</h1><form method="GET" action="/">
 <label>Hub token<input name="token" type="password" autocomplete="current-password" required autofocus></label>
 <button>Sign in</button></form></main></html>`;
 

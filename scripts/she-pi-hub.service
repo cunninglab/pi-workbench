@@ -1,42 +1,22 @@
-# she-pi-hub.service — generic systemd --user unit template for she-pi Session Hub
-#
-# Install (per-user, no root, no hardcoded usernames):
-#   mkdir -p ~/.config/systemd/user
-#   cp scripts/she-pi-hub.service ~/.config/systemd/user/she-pi-hub.service
-#   # edit WorkingDirectory/ExecStart below if the repo is not ~/she-pi
-#   systemctl --user daemon-reload
-#   systemctl --user enable --now she-pi-hub.service
-#   systemctl --user status she-pi-hub.service
-#
-# Optional overrides (uncomment and edit as needed):
-#   - SHE_PI_ALLOW_HOSTS: comma-separated extra Host/Origin values allowed by the
-#     hub CSRF/DNS-rebinding guard (for example your Tailscale MagicDNS name or
-#     custom domain). Leave unset/empty for loopback-only access.
-#
-# Environment placeholders:
-#   SHE_PI_HOST=127.0.0.1   bind address (keep loopback; use ssh -L or a proxy)
-#   SHE_PI_PORT=7420        listen port
-#   SHE_PI_ALLOW_HOSTS=     optional comma-separated allowed hostnames
-#
-# The unit uses %h (the invoking user's home directory), so it works for any
-# Linux username. Adjust WorkingDirectory and ExecStart paths to match where
-# this repository lives.
-
+# User unit for a verified release. See docs/releases.md before installing.
 [Unit]
-Description=she-pi Session Hub (local HTTP + SSE daemon)
-Documentation=file://%h/she-pi/README.md
+Description=Pi Workbench Session Hub (loopback HTTP and SSE)
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/she-pi
+WorkingDirectory=%h
+Environment=NODE_ENV=production
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=SHE_PI_HOST=127.0.0.1
 Environment=SHE_PI_PORT=7420
-# Environment=SHE_PI_ALLOW_HOSTS=my-host.tailnet-name.ts.net
-# Enable only behind a trusted proxy that overwrites X-Forwarded-Proto and preserves Host.
-# Environment=SHE_PI_TRUST_PROXY=1
-Environment=NODE_ENV=production
-ExecStart=/usr/bin/env node apps/session-hub/src/cli.ts
+EnvironmentFile=%h/.config/she-pi/hub.env
+EnvironmentFile=%h/.config/pi-workbench/hub-release.env
+UnsetEnvironment=SHE_PI_WEB_DIR
+ExecStartPre=/bin/sh -c 'test -n "$$SHE_PI_TOKEN"'
+ExecStartPre=/usr/bin/test -f ${SHE_PI_PI_DIST}
+ExecStartPre=/usr/bin/test -f ${PI_WORKBENCH_HUB}
+ExecStart=/usr/bin/env node ${PI_WORKBENCH_HUB}
 Restart=on-failure
 RestartSec=2
 StandardOutput=journal

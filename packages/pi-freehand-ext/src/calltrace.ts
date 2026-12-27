@@ -7,7 +7,7 @@ import type { ShePiExtensionOptions } from "./index.ts";
 import { hash } from "./transcript.ts";
 
 const safeHeader = /^(?:content-type|x-request-id|request-id|openai-processing-ms|openai-version|x-ratelimit-[\w-]+|retry-after)$/i;
-const secretField = /^(?:authorization|proxy-authorization|cookie|set-cookie|(?:[\w-]+-)?api[-_]?key)$/i;
+const secretField = /^(?:authorization|proxy-authorization|cookie|set-cookie|password|(?:access|refresh|id|auth|bearer)?[-_]?token|(?:client[-_]?)?secret|(?:[\w-]+-)?api[-_]?key)$/i;
 
 function image(mimeType: string, bytes: Uint8Array) {
   return { __redacted_image: true, mimeType, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
@@ -158,6 +158,10 @@ function declaredTools(body: Record<string, unknown>, list: unknown): string[] {
     }
   };
   collect(body.tools);
+  const messages = (body.context as { messages?: unknown } | undefined)?.messages;
+  if (Array.isArray(messages)) {
+    for (const message of messages) if (message?.role === "system") collect(message.toolsAdded);
+  }
   collect((body.toolConfig as { tools?: unknown } | undefined)?.tools);
   const googleTools = (body.config as { tools?: unknown } | undefined)?.tools;
   if (Array.isArray(googleTools)) {
@@ -178,6 +182,8 @@ export class CallTrace {
   private readonly requests: string;
   private readonly seen = new Set<string>();
   private n = 0;
+  // A failed write may leave half a record. Only reopen can repair the tail.
+  private failed = false;
   private pending?: { ts: number; status?: number; headers?: Record<string, string> };
 
   static start(options: ShePiExtensionOptions, id: string): CallTrace | undefined {
@@ -216,6 +222,7 @@ export class CallTrace {
   }
 
   request(payload: unknown) {
+    if (this.failed) return;
     this.pending = undefined;
     let blobs: number | undefined;
     try {
@@ -240,7 +247,7 @@ export class CallTrace {
       append(this.requests, JSON.stringify({ n: ++this.n, kind: "request", ts, model: body.model, tools,
         key: Array.isArray(list) ? key : undefined, items, frame }));
       this.pending = { ts };
-    } catch { /* Tracing must never interrupt a turn. */ }
+    } catch { this.failed = true; }
     finally {
       if (blobs !== undefined) {
         try { fs.closeSync(blobs); } catch { /* Best effort. */ }
@@ -261,7 +268,7 @@ export class CallTrace {
   finish(message: AssistantMessage) {
     const pending = this.pending;
     this.pending = undefined;
-    if (!pending) return;
+    if (this.failed || !pending) return;
     try {
       const ts = Date.now();
       let error: string | null = null;
@@ -273,13 +280,14 @@ export class CallTrace {
       append(this.requests, JSON.stringify(sanitize({ n: this.n, kind: "response", ts,
         latency_ms: ts - pending.ts, status: pending.status ?? null, headers: pending.headers ?? {},
         usage: message.usage, stopReason: message.stopReason, error })));
-    } catch { /* Best effort. */ }
+    } catch { this.failed = true; }
   }
 
   edit(status: "adopted" | "rejected", beforeLen: number, afterLen: number, note?: string) {
+    if (this.failed) return;
     try {
       append(this.requests, JSON.stringify(sanitize({ kind: "context_edit", ts: Date.now(), status,
         beforeLen, afterLen, note: note ?? null })));
-    } catch { /* Best effort. */ }
+    } catch { this.failed = true; }
   }
 }

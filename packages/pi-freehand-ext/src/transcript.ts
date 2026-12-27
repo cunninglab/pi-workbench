@@ -78,7 +78,7 @@ function draftMessage(message: ViewMessage): DraftMessage {
 }
 
 export function sameDraftJSON(edited: DraftMessage[], current: ViewMessage[]) {
-  return isDeepStrictEqual(JSON.parse(JSON.stringify(edited)), JSON.parse(JSON.stringify(current.map(draftMessage))));
+  return isDeepStrictEqual(edited, JSON.parse(JSON.stringify(current.map(draftMessage))));
 }
 
 export function sdkMessages(messages: ViewMessage[], match?: { model: Model<Api>; response: string }, edited?: Transcript): AgentMessage[] {
@@ -103,14 +103,85 @@ export function hash(text: string | Buffer): string {
   return digest("sha256", text);
 }
 
-export function parseTranscript(text: string): unknown[] {
+export class DraftError extends Error {
+  correction?: { bytes: string; removed: number; patch: string; preview: string };
+}
+
+export function readCandidate(bytes: Buffer, cwd: string) {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    throw new DraftError("Invalid UTF-8");
+  }
+  const rows = parseTranscript(text);
+  try {
+    return validateAndNormalizeTranscript(rows, cwd);
+  } catch (error) {
+    if (error instanceof MissingResults) error.correction = removeUnmatchedCalls(rows, cwd);
+    throw error;
+  }
+}
+
+class MissingResults extends DraftError {}
+
+function removeUnmatchedCalls(rows: unknown[], cwd: string) {
+  let removed = 0;
+  const proposed: unknown[] = [];
+  const paths: string[] = [];
+  const preview: string[] = [];
+  for (const [index, row] of rows.entries()) {
+    if (!record(row) || row.role !== "assistant" || !Array.isArray(row.content)) {
+      proposed.push(row);
+      continue;
+    }
+    const results = new Map<unknown, number>();
+    for (let i = index + 1; i < rows.length; i++) {
+      const next = rows[i];
+      if (!record(next) || next.role !== "toolResult") break;
+      results.set(next.toolCallId, i);
+    }
+    const start = paths.length;
+    const content = row.content.filter((block, position) => {
+      if (!record(block) || block.type !== "toolCall" || results.has(block.id)) return true;
+      paths.push(`/${index}/content/${position}`);
+      return false;
+    });
+    const omitted = row.content.length - content.length;
+    if (omitted) {
+      if (row.content.length > 128 || paths.length > 128) return undefined;
+      const types = row.content.map((b, i) => {
+        if (!record(b)) return "invalid";
+        if (b.type !== "toolCall") return b.type === "text" || b.type === "thinking" ? b.type : "invalid";
+        const result = results.get(b.id);
+        return `${i}:toolCall -> ${result === undefined ? "missing" : "result " + result}`;
+      });
+      preview.push(`${index} assistant [${types.join(", ")}] -> ${content.length ? content.length + " blocks" : "empty, remove row"}`);
+    }
+    removed += omitted;
+    if (content.length || !omitted) proposed.push({ ...row, content });
+    else paths.splice(start, omitted, `/${index}`);
+  }
+  try {
+    validateAndNormalizeTranscript(proposed, cwd);
+    const patch = JSON.stringify(paths.reverse().map(path => ({ op: "remove", path })));
+    const bytes = JSON.stringify(proposed);
+    if (!isDeepStrictEqual(JSON.parse(bytes), proposed) || preview.join("\n").length > 4096) return undefined;
+    return { bytes, removed, patch, preview: preview.join("\n") };
+  } catch (error) {
+    if (!(error instanceof DraftError)) throw error;
+    return undefined;
+  }
+}
+
+function parseTranscript(text: string): unknown[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error("transcript.json could not be parsed");
+    throw new DraftError("transcript.json could not be parsed");
   }
-  if (!Array.isArray(parsed)) throw new Error("Transcript must be a JSON array");
+  if (!Array.isArray(parsed)) throw new DraftError("Transcript must be a JSON array");
   return parsed;
 }
 
@@ -138,10 +209,11 @@ export class TurnTelemetry {
   // Decorate provider copies only. Replay earlier lines verbatim for prompt caching.
   render(messages: AgentMessage[], contextWindow?: number): AgentMessage[] {
     const last = messages.at(-1);
+    let lastKey: string | undefined;
     if (last && (last.role === "user" || last.role === "toolResult")) {
       const lines = this.lines.get(last.timestamp) ?? new Map<string, string>();
       this.lines.set(last.timestamp, lines);
-      const key = identity(last);
+      const key = lastKey = identity(last);
       if (!lines.has(key)) {
         const previousInput = this.lastInput === undefined ? "unavailable" : `${this.lastInput} tok`;
         const window = contextWindow ? `${contextWindow} tok` : "unavailable";
@@ -152,7 +224,7 @@ export class TurnTelemetry {
     }
     return messages.map((m): AgentMessage => {
       if (m.role !== "user" && m.role !== "toolResult") return m;
-      const line = this.lines.get(m.timestamp)?.get(identity(m));
+      const line = this.lines.get(m.timestamp)?.get(m === last && lastKey ? lastKey : identity(m));
       if (!line) return m;
       if (typeof m.content === "string") return { ...m, role: "user", content: m.content + "\n" + line };
       const content = [...m.content];
@@ -170,13 +242,13 @@ const imageTypes = new Map([
 ]);
 
 function readImage(value: unknown, cwd: string): ImageContent {
-  if (typeof value !== "string") throw new Error("image_file requires a path");
+  if (typeof value !== "string") throw new DraftError("image_file requires a path");
   const file = path.resolve(cwd, value);
   const mimeType = imageTypes.get(path.extname(file).toLowerCase());
-  if (!mimeType) throw new Error("Unsupported image_file extension");
+  if (!mimeType) throw new DraftError("Unsupported image_file extension");
   const stat = fs.statSync(file);
   if (!stat.isFile() || stat.size > 15 * 1024 * 1024) {
-    throw new Error("image_file requires a regular file of at most 15MB");
+    throw new DraftError("image_file requires a regular file of at most 15MB");
   }
   const bytes = fs.readFileSync(file);
   const header = bytes.toString("latin1", 0, 12);
@@ -184,7 +256,7 @@ function readImage(value: unknown, cwd: string): ImageContent {
     (mimeType === "image/jpeg" && header.startsWith("\xff\xd8\xff")) ||
     (mimeType === "image/webp" && bytes.length >= 12 && header.startsWith("RIFF") && header.slice(8, 12) === "WEBP") ||
     (mimeType === "image/gif" && /^GIF8[79]a/.test(header));
-  if (!matches) throw new Error(`image_file does not match ${mimeType}`);
+  if (!matches) throw new DraftError(`image_file does not match ${mimeType}`);
   return { type: "image", mimeType, data: bytes.toString("base64") };
 }
 
@@ -195,64 +267,70 @@ function record(value: unknown): value is Record<string, unknown> {
 const draftRoles = new Set(["user", "assistant", "toolResult", "custom", "bashExecution", "branchSummary", "compactionSummary"]);
 
 export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, source: "disk" | "saved" = "disk"): DraftMessage[] {
-  if (!Array.isArray(rawItems)) throw new Error("Transcript must be a JSON array");
+  if (!Array.isArray(rawItems)) throw new DraftError("Transcript must be a JSON array");
   const pending = new Map<string, string>();
+  let callIndex = -1;
+  function missing(index: number) {
+    return new MissingResults(`Tool sequence at assistant index ${callIndex} has ${pending.size} missing result(s) before index ${index}`);
+  }
   const messages = rawItems.map((item: unknown, index) => {
     if (!record(item) || typeof item.role !== "string" || !draftRoles.has(item.role)) {
-      throw new Error(`Invalid role at message ${index}`);
+      throw new DraftError(`Invalid role at index ${index}`);
     }
-    if (pending.size && item.role !== "toolResult") throw new Error(`Interrupted tool sequence at message ${index}`);
+    if (pending.size && item.role !== "toolResult") throw missing(index);
     if (item.role === "toolResult" && (typeof item.toolCallId !== "string" ||
+        (item.isError !== undefined && typeof item.isError !== "boolean") ||
         pending.get(item.toolCallId) !== item.toolName || !pending.delete(item.toolCallId))) {
-      throw new Error(`unpaired toolResult at message ${index}`);
+      throw new DraftError(`unpaired toolResult at index ${index}`);
     }
     if (((item.role === "branchSummary" || item.role === "compactionSummary") && typeof item.summary !== "string") ||
         (item.role === "bashExecution" && (typeof item.command !== "string" || typeof item.output !== "string"))) {
-      throw new Error(`Invalid ${item.role} at message ${index}`);
+      throw new DraftError(`Invalid ${item.role} at index ${index}`);
     }
     const userContent = item.role === "user" || item.role === "custom";
     if (!Array.isArray(item.content)) {
       if (item.role === "assistant" || item.role === "toolResult" ||
           (userContent && typeof item.content !== "string")) {
-        throw new Error(`Invalid content at message ${index}`);
+        throw new DraftError(`Invalid content at index ${index}`);
       }
       return item;
     }
     const content = item.content.map((block: unknown) => {
       if (!record(block) || typeof block.type !== "string") {
-        throw new Error(`Invalid content block at message ${index}`);
+        throw new DraftError(`Invalid content block at index ${index}`);
       }
       if (item.role === "assistant" && block.type !== "text" && block.type !== "thinking" && block.type !== "toolCall") {
-        throw new Error(`Invalid assistant block at message ${index}`);
+        throw new DraftError(`Invalid assistant block at index ${index}`);
       }
       if ((userContent || item.role === "toolResult") &&
           block.type !== "text" && block.type !== "image" && block.type !== "image_file") {
-        throw new Error(`Invalid content block at message ${index}`);
+        throw new DraftError(`Invalid content block at index ${index}`);
       }
       if (block.type === "image" && (typeof block.mimeType !== "string" || typeof block.data !== "string")) {
-        throw new Error(`Invalid image at message ${index}`);
+        throw new DraftError(`Invalid image at index ${index}`);
       }
       if ((block.type === "text" && typeof block.text !== "string") ||
           (block.type === "thinking" && typeof block.thinking !== "string")) {
-        throw new Error(`Invalid text at message ${index}`);
+        throw new DraftError(`Invalid text at index ${index}`);
       }
       // Provider signatures are opaque strings. Never commit a value of a
       // different type that an adapter cannot consume on the next request.
       if ((block.type === "thinking" && block.thinkingSignature !== undefined && typeof block.thinkingSignature !== "string") ||
           (block.type === "text" && block.textSignature !== undefined && typeof block.textSignature !== "string") ||
           (block.type === "toolCall" && block.thoughtSignature !== undefined && typeof block.thoughtSignature !== "string")) {
-        throw new Error(`Invalid signature at message ${index}`);
+        throw new DraftError(`Invalid signature at index ${index}`);
       }
       if (block.type === "image_file") {
-        if (source === "saved") throw new Error("Saved image must already be expanded");
+        if (source === "saved") throw new DraftError("Saved image must already be expanded");
         return readImage(block.path, cwd);
       }
       if (block.type === "toolCall") {
         if (item.role !== "assistant" || item.stopReason === "error" || item.stopReason === "aborted" ||
             !record(block.arguments) || typeof block.name !== "string" || !block.name || typeof block.id !== "string" ||
             !block.id.trim() || pending.has(block.id)) {
-          throw new Error(`unpaired or duplicate toolCall at message ${index}`);
+          throw new DraftError(`unpaired or duplicate toolCall at index ${index}`);
         }
+        callIndex = index;
         pending.set(block.id, block.name);
       }
       return block;
@@ -263,7 +341,7 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
     }
     return { ...item, content };
   });
-  if (pending.size) throw new Error(`unpaired toolCall: ${[...pending.keys()].join(", ")}`);
+  if (pending.size) throw missing(rawItems.length);
   return messages as DraftMessage[];
 }
 
@@ -272,7 +350,7 @@ export function buildFreehandSystemPrompt(transcriptPath: string): string {
 
 Tool: bash.
 
-Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep tool calls paired with their results. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
+Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
 
 The framework appends a line with the turn number, the last successful request's reported input tokens, the current model window, cumulative usage and cost, and elapsed time. Last request input excludes changes and new content for the upcoming request. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
 }

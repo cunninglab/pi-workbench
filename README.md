@@ -33,11 +33,19 @@ conversion even when the local JSON is valid. Repair the draft before continuing
 A content edit replaces the working prefix, including responses to the old context that arrived
 during editing. Pi estimates the new prefix until it has a measurement for it. Estimates can be wrong.
 
-Adoption means **saved locally**, not accepted by a provider. A failed request no longer restores
-removed text or reports an error as a user message. If the draft fails validation, Pi stops the
-turn. Repair the JSON array at the displayed `transcript.json` path (including call/result pairs),
-then continue the same session. Do not replay the last Bash action. A deletion here does not erase
-history, traces, or requests already sent.
+Freehand commits the working view locally before dispatch. HTTP failure preserves
+that edit. A deletion leaves the journal, traces and previously sent requests intact.
+
+If a draft loses tool results, Freehand offers a [bounded repair](docs/repair.md).
+The physical model sees a structural preview and may print the validated removal
+patch through Bash. Freehand accepts only that exact command in repair mode.
+It withholds task history, including new input, until a valid view is ready.
+The model can decline. A refusal or an ambiguous edit may need local intervention.
+
+Keep the damaged draft and journal private. While the session is idle, repair the JSON
+array at the displayed path. Preserve both sides of any surviving tool pairs. Then continue
+in the same session. New inputs since publication are already queued. Never replay a
+command just because its result is missing. Do not edit concurrently with a repair.
 
 The draft gate applies to **the model request**, not to installed extensions. Use a physical
 model for sensitive edits. Pi gives virtual-model routers the raw history before the public
@@ -49,6 +57,8 @@ prompt digests and confirmation of the rename. Reopening with an intact draft pi
 completed Bash edit even if Pi stopped before reading it. If the runtime file is gone on
 reopen, only the last committed view and subsequent journal entries are recoverable. Use an empty array to clear
 the draft. Do not unlink the file or share its path between sessions.
+An unresolved repair requires its corresponding draft. If lost, restore the matching
+private copy before reopening. Do not downgrade during repair.
 
 If recovery is blocked, fix file permissions and use `/reload` or reopen the session. If Pi reports
 a conflict after interrupted publication, move the unresolved draft aside first. Reapply the

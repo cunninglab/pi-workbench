@@ -21,6 +21,8 @@ const {
 
 interface ScriptedTurn {
   text?: string;
+  acceptProposal?: boolean;
+  additionalCalls?: NonNullable<ScriptedTurn["toolCall"]>[];
   toolCall?: { id: string; name: string; arguments: Record<string, unknown> };
   delayMs?: number;
   reject?: boolean;
@@ -69,20 +71,16 @@ async function startMockOpenAIServer(turns: ScriptedTurn[]) {
       await new Promise((r) => setTimeout(r, plan.delayMs));
     }
 
-    if (plan.toolCall) {
+    const tool = plan.acceptProposal ? {
+      id: "fix", name: "bash", arguments: { command: body.messages.at(-1).content.split("Approved Bash command:\n")[1] ?? "false" },
+    } : plan.toolCall;
+    if (tool) {
       send({ role: "assistant", content: null });
       send({
-        tool_calls: [
-          {
-            index: 0,
-            id: plan.toolCall.id,
-            type: "function",
-            function: {
-              name: plan.toolCall.name,
-              arguments: JSON.stringify(plan.toolCall.arguments),
-            },
-          },
-        ],
+        tool_calls: [tool, ...plan.additionalCalls ?? []].map((call, index) => ({
+          index, id: call.id, type: "function",
+          function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+        })),
       });
       send({}, "tool_calls", { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
     } else {
@@ -838,7 +836,8 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad
     const overrides = sm.getBranch().filter(e => e.type === "custom" && e.customType === "she_pi_transcript_override");
     assert.equal(fs.readFileSync(path.join(cwd, "effect"), "utf8"), "x");
     if (mode !== "metadata" && mode !== "mixed") {
-      assert.equal(mock.captured.length, 2, "never send the prior draft when the intended edit is unclear");
+      assert.equal(mock.captured.length, 3);
+      assert.doesNotMatch(repairWire(mock.captured[2]!.body), /OLD_PREFIX|RESULT|FIRST|bad-|draft-system|\{broken/);
       assert.equal(overrides.length, 0);
       const marker = { corrupt: /broken/, unpaired: /unknown/, "bad-text": /bad-text/, "bad-signature": /bad-signature/,
         "bad-text-signature": /bad-text-signature/, "bad-call-signature": /bad-call-signature/,
@@ -849,13 +848,16 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad
         session.dispose();
         session = await open(SessionManager.open(sm.getSessionFile()!, cwd));
         await session.prompt("still blocked");
-        assert.equal(mock.captured.length, 2);
+        assert.equal(mock.captured.length, 4);
+        assert.doesNotMatch(repairWire(mock.captured[3]!.body), /OLD_PREFIX|unknown|still blocked/);
       }
       fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "REPAIRED", timestamp: 1 }]));
       await session.prompt("continue");
-      assert.equal(mock.captured.length, 3);
-      assert.match(wire(2), /REPAIRED.*RESULT.*continue/);
-      assert.doesNotMatch(wire(2), /OLD_PREFIX|rejected/);
+      const last = mode === "unpaired" ? 4 : 3;
+      assert.equal(mock.captured.length, last + 1);
+      assert.match(wire(last), /REPAIRED.*RESULT.*continue/);
+      if (mode === "unpaired") assert.match(wire(last), /still blocked.*continue/);
+      assert.doesNotMatch(wire(last), /OLD_PREFIX|rejected|FINISHED|FOLLOWUP/);
     } else {
       const last = session.messages.at(-1);
       assert.equal(last.stopReason, "stop", last.errorMessage);
@@ -1159,23 +1161,24 @@ test("M1 edits after a failed repair rename cannot silently drop the committed t
   await session.prompt("DROPPED");
   fs.writeFileSync(transcriptPath, '{broken');
   await session.prompt("BEFORE_REPAIR");
+  repairWire(mock.captured[1]!.body);
   fs.writeFileSync(transcriptPath, '[{"role":"user","content":"PERMITTED","timestamp":1}]');
   const restore = failDraftRename(t, transcriptPath);
   await session.prompt("REPAIRED_ONCE");
   restore();
-  assert.equal(mock.captured.length, 1);
+  assert.equal(mock.captured.length, 2);
   await session.executeBash("sed -i s/PERMITTED/DIFFERENT/ transcript.json");
   const file = sm.getSessionFile()!;
   session.dispose();
   const conflict = await open(SessionManager.open(file, cwd));
   await conflict.prompt("BLOCKED");
-  assert.equal(mock.captured.length, 1);
+  assert.equal(mock.captured.length, 2);
   assert.match(fs.readFileSync(transcriptPath, "utf8"), /DIFFERENT/);
   conflict.dispose();
   fs.renameSync(transcriptPath, transcriptPath + ".saved");
   const recovered = await open(SessionManager.open(file, cwd));
   await recovered.prompt("RESUME");
-  const wire = JSON.stringify(mock.captured[1]!.body.messages);
+  const wire = JSON.stringify(mock.captured[2]!.body.messages);
   assert.match(wire, /PERMITTED.*BEFORE_REPAIR.*REPAIRED_ONCE.*RESUME/);
   assert.doesNotMatch(wire, /DROPPED/);
 });
@@ -1278,8 +1281,8 @@ test("M1 a draft cannot move a user message between a tool call and its result",
   rows.splice(1, 0, user);
   fs.writeFileSync(transcriptPath, JSON.stringify(rows));
   await session.prompt("NEXT");
-  assert.equal(mock.captured.length, 2);
-  assert.equal(session.messages.at(-1)?.stopReason, "aborted");
+  assert.equal(mock.captured.length, 3);
+  assert.match(repairWire(mock.captured[2]!.body), /1 missing/);
   assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
 });
 
@@ -1496,7 +1499,8 @@ test("Malformed UTF-8 cannot be adopted through lossy decoding", async t => {
   await session.prompt("OLD");
   fs.writeFileSync(transcriptPath, Buffer.from('[{"role":"user","content":"\xff"}]', "latin1"));
   await session.prompt("blocked");
-  assert.equal(mock.captured.length, 1);
+  assert.equal(mock.captured.length, 2);
+  assert.match(repairWire(mock.captured[1]!.body), /Invalid UTF-8/);
   assert.ok(fs.readFileSync(transcriptPath).includes(255));
 });
 
@@ -1510,7 +1514,8 @@ test("A malformed assistant call cannot become an unusable journal override", as
   rows[1].content.find((b: any) => b.type === "toolCall").arguments = null;
   fs.writeFileSync(transcriptPath, JSON.stringify(rows));
   await session.prompt("blocked");
-  assert.equal(mock.captured.length, 2);
+  assert.equal(mock.captured.length, 3);
+  assert.match(repairWire(mock.captured[2]!.body), /toolCall/);
   assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
 });
 
@@ -1681,8 +1686,11 @@ test("Seeded draft transitions preserve the user sequence across reload, rejecti
     }
     const before = mock.captured.length;
     await session.prompt(input);
-    assert.equal(mock.captured.length, before + Number(!blocked.length), input);
-    if (blocked.length) continue;
+    assert.equal(mock.captured.length, before + 1, input);
+    if (blocked.length) {
+      assert.doesNotMatch(repairWire(mock.captured.at(-1)!.body), /(?:step|edit)_\d+/);
+      continue;
+    }
     const body = JSON.stringify(mock.captured.at(-1)!.body.messages);
     assert.deepEqual(body.match(/(?:step|edit)_\d+/g), expected, input);
   }
@@ -1728,4 +1736,329 @@ test("Pi warming can reuse only a confirmed, unchanged draft", async t => {
   assert.equal(await decide(), "stop");
   fs.unlinkSync(transcriptPath);
   assert.equal(await decide(), "stop");
+});
+
+function repairWire(body: any) {
+  assert.deepEqual(body.tools.map((x: any) => x.function.name), ["bash"]);
+  const rows = body.messages.filter((m: any) => !["system", "developer"].includes(m.role));
+  assert.deepEqual(rows.map((m: any) => m.role), ["user"]);
+  assert.match(rows[0].content, /Freehand repair/i);
+  return rows[0].content as string;
+}
+
+test("Freehand repair gives the model a turn after cutting three results and resumes the task", async t => {
+  const drop = crypto.randomUUID(), keep = crypto.randomUUID(), late = crypto.randomUUID();
+  const bash = (id: string, command: string) => ({ id, name: "bash", arguments: { command } });
+  const edit = (code: string) => `node -e 'const fs=require("fs"), p="transcript.json", a=JSON.parse(fs.readFileSync(p));
+    ${code}; fs.writeFileSync(p, JSON.stringify(a))'`;
+  const { mock, sm, open, cwd, transcriptPath } = await draftSession(t, [
+    { toolCall: bash("a", "printf x >> counter; echo FIRST_RESULT"),
+      additionalCalls: [bash("b", "echo SECOND_RESULT"), bash("c", "echo THIRD_RESULT")] },
+    { toolCall: bash("trim", edit('a.splice(2,3);a.shift();a.push({role:"user",content:"CONTINUE"})') + "; echo EDIT_DONE") },
+    { acceptProposal: true },
+    { toolCall: bash("again", edit('a[0].content="FINAL_MEMORY"')) },
+    { text: "WORK_COMPLETE" }, { text: "REOPENED" },
+  ]);
+  const session = await open(sm);
+  await session.prompt(drop);
+  const wire = (i: number) => JSON.stringify(mock.captured[i]?.body.messages);
+  assert.match(wire(1), /FIRST_RESULT.*SECOND_RESULT.*THIRD_RESULT/);
+  assert.equal(mock.captured.length, 5, "expected repair, continued work and a second successful edit");
+  assert.match(repairWire(mock.captured[2]!.body), /index 0.*3 missing/i);
+  assert.doesNotMatch(wire(2), /CONTINUE|EDIT_DONE|FIRST_RESULT/);
+  assert.match(wire(3), /CONTINUE.*EDIT_DONE/);
+  assert.match(wire(4), /FINAL_MEMORY.*EDIT_DONE/);
+  assert.match(JSON.stringify(session.messages.at(-1)), /WORK_COMPLETE/);
+  fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: keep }]));
+  session.dispose();
+  const next = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+  await next.prompt(late);
+  assert.match(wire(5), new RegExp(keep + ".*WORK_COMPLETE.*" + late));
+  for (let i = 2; i <= 5; i++) {
+    assert.ok(!wire(i).includes(drop));
+    assert.doesNotMatch(wire(i), /PRIVATE_REPAIR_OUTPUT|THIRD_RESULT/);
+  }
+  assert.equal(fs.readFileSync(path.join(cwd, "counter"), "utf8"), "x");
+});
+
+test("Freehand repair keeps ambiguous drafts local across repeated errors and reopen", async t => {
+  const { mock, sm, open, cwd, transcriptPath } = await draftSession(t, [
+    { text: "ANSWER" }, ...Array.from({ length: 3 }, (_, i) => ({
+      toolCall: { id: "failed" + i, name: "bash", arguments: { command: "printf x >> unauthorized; echo DO_NOT_RESEND" } },
+    })), { text: "WORK" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("DELETED");
+  const draft = '[{"role":"assistant","content":[{"type":"toolCall","id":"SENSITIVE","name":"bash","arguments":{}}]}]';
+  fs.writeFileSync(transcriptPath, draft);
+  await session.prompt("QUEUED");
+  assert.equal(fs.existsSync(path.join(cwd, "unauthorized")), false);
+  assert.equal(mock.captured.length, 4);
+  for (const { body } of mock.captured.slice(1)) {
+    assert.doesNotMatch(repairWire(body), /SENSITIVE|DELETED|QUEUED|ANSWER|DO_NOT_RESEND/);
+  }
+  assert.equal(fs.readFileSync(transcriptPath, "utf8"), draft);
+  assert.equal(session.messages.at(-1)?.stopReason, "aborted");
+  session.dispose();
+  const next = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+  fs.writeFileSync(transcriptPath, "[]");
+  await next.prompt("LATE");
+  const body = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(body, /ANSWER.*QUEUED.*LATE/);
+  assert.doesNotMatch(body, /SENSITIVE|DELETED|DO_NOT_RESEND/);
+});
+
+test("Repair isolates side readers, candidate changes, warming and the branch tree", async t => {
+  let events: ExtensionAPI["events"];
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [
+    { text: "BASE" }, { reject: true }, { text: "PAUSE" }, { text: "DONE" },
+  ], [pi => { events = pi.events; }]);
+  const session = await open(sm);
+  await session.prompt("DO_NOT_RESTORE".repeat(200));
+  const leaf = sm.getLeafId()!;
+  const view = () => {
+    let value: ShePiContextView | null | undefined;
+    events.emit(shePiReadContextChannel, { sessionId: sm.getSessionId(), accept: (v: ShePiContextView | null) => { value = v; } });
+    return value;
+  };
+  const broken = '[{"role":"assistant","content":[{"type":"toolCall","id":"OPAQUE","name":"bash","arguments":{}}]}]';
+  fs.writeFileSync(transcriptPath, broken);
+  await session.prompt("LATE_ONE");
+  assert.equal(view(), null);
+  await session.reload();
+  await session.prompt("LATE_TWO" + "X".repeat(1024));
+  for (const { body } of mock.captured.slice(1)) assert.doesNotMatch(repairWire(body), /DO_NOT_RESTORE|LATE_|OPAQUE/);
+  assert.ok((await session.navigateTree(leaf)).cancelled);
+  await assert.rejects(session.compact(), /cancelled/);
+  fs.writeFileSync(transcriptPath, "[]");
+  assert.equal(view(), null);
+  const decision = await session.extensionRunner.emitCacheWarmingDecision({
+    type: "cache_warming_decision", warmCost: 1, missCost: 5, continuationProbability: 1, action: "warm",
+  });
+  assert.equal(decision, "stop");
+  await session.prompt("RESUME");
+  const active = JSON.stringify(view()?.messages);
+  assert.match(active, /LATE_ONE.*LATE_TWO.*RESUME/);
+  assert.doesNotMatch(active, /DO_NOT_RESTORE|OPAQUE|PAUSE/);
+  assert.equal(mock.captured.length, 4);
+});
+
+for (const fault of ["marker", "override", "receipt", "temp"] as const) {
+  test(`Repair fails closed on ${fault} write error and resumes with the file intact`, async t => {
+    const { cwd, mock, sm, open, transcriptPath } = await draftSession(t, [{ text: "BASE" }, { acceptProposal: true }, { text: "OK" }]);
+    const session = await open(sm);
+    await session.prompt("DELETED");
+    const damaged = JSON.stringify([{ role: "user", content: "KEEP" }, { role: "assistant", content: [
+      { type: "toolCall", id: "gone", name: "bash", arguments: {} },
+    ] }]);
+    fs.writeFileSync(transcriptPath, damaged);
+    const append = sm.appendCustomEntry.bind(sm);
+    const write = fs.writeFileSync;
+    let hit = false;
+    function fail(): never { hit = true; throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); }
+    sm.appendCustomEntry = (type, data) => {
+      if (type === { marker: "she_pi_draft_repair", override: "she_pi_transcript_override",
+        receipt: "she_pi_draft_published", temp: "" }[fault]) fail();
+      return append(type, data);
+    };
+    fs.writeFileSync = (file, data, options) => {
+      if (fault === "temp" && String(file).startsWith(transcriptPath + ".repair-")) fail();
+      return write(file, data, options);
+    };
+    try { await session.prompt("NEW_INPUT"); }
+    finally { fs.writeFileSync = write; sm.appendCustomEntry = append; }
+    assert.ok(hit);
+    for (const { body } of mock.captured.slice(1)) repairWire(body);
+    if (fault === "marker" || fault === "temp") assert.equal(fs.readFileSync(transcriptPath, "utf8"), damaged);
+    session.dispose();
+    const next = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+    if (fault === "temp") fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "KEEP" }]));
+    await next.prompt("RESUME");
+    const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.match(wire, /KEEP.*NEW_INPUT.*RESUME/);
+    assert.doesNotMatch(wire, /DELETED|Approved Bash command|Freehand runtime approval|\.repair-/);
+  });
+}
+
+test("A newer draft wins over a stale approved repair, even with the same mtime", async t => {
+  let file = "";
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [
+    { text: "BASE" }, { acceptProposal: true }, { text: "DONE" },
+  ], [pi => {
+    pi.on("tool_call", () => {
+      const mtime = fs.statSync(file).mtime;
+      fs.writeFileSync(file, '[{"role":"user","content":"NEW_VIEW"}]');
+      fs.utimesSync(file, mtime, mtime);
+    });
+  }]);
+  file = transcriptPath;
+  const session = await open(sm);
+  await session.prompt("DELETED");
+  fs.writeFileSync(file, '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]');
+  await session.prompt("QUEUED");
+  assert.equal(mock.captured.length, 3);
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /NEW_VIEW.*QUEUED/);
+  assert.doesNotMatch(wire, /DELETED|Approved Bash command|Freehand runtime approval|\.repair-/);
+});
+
+test("Seeded Pi repair sequences preserve the independent working list and late inputs", async t => {
+  let state = Number(process.env.FREEHAND_SEED ?? 923);
+  const sample = (n: number) => ((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 8) % n;
+  const turns: ScriptedTurn[] = [{ text: "BASE" }];
+  const { sm, cwd, mock, open, transcriptPath } = await draftSession(t, turns);
+  let session = await open(sm);
+  await session.prompt("INITIAL");
+  const steps = Number(process.env.FREEHAND_STEPS ?? 72);
+  const profile = process.env.FREEHAND_PROFILE === "1";
+  let expected: string[] = [];
+  for (let i = 0; i < steps; i++) {
+    const input = `input_${i}`;
+    const selection = sample(6);
+    if (selection === 0) expected = [];
+    if (selection === 1) expected = expected.toReversed();
+    if (selection === 2) expected = expected.slice(sample(expected.length + 1));
+    if (selection === 3) expected.splice(sample(expected.length + 1), 2);
+    if (selection === 4 && expected.length) expected.push(expected[0]!);
+    if (selection === 5) expected = [`summary_${i}`];
+    const needsRepair = sample(2) === 0;
+    const candidate: unknown[] = expected.map(content => ({ role: "user", content, timestamp: 17 }));
+    if (needsRepair) {
+      candidate.splice(sample(candidate.length + 1), 0, { role: "assistant", timestamp: 17, content: [
+        { type: "toolCall", id: "PRIVATE", name: "bash", arguments: { command: "false" } },
+      ] });
+      turns.push({ acceptProposal: true });
+    }
+    fs.writeFileSync(transcriptPath, JSON.stringify(candidate));
+    const transition = sample(4);
+    if (transition === 1) await session.reload();
+    if (transition === 2) {
+      session.dispose();
+      session = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+    }
+    turns.push({ text: "OK" });
+    const before = mock.captured.length;
+    const cpu = profile ? process.cpuUsage() : undefined;
+    const started = profile ? performance.now() : 0;
+    await session.prompt(input);
+    if (cpu) {
+      const ms = performance.now() - started;
+      const used = process.cpuUsage(cpu);
+      t.diagnostic(JSON.stringify({ step: i, needsRepair, transition, ms, cpuMs: (used.user + used.system) / 1000,
+        peakKiB: process.resourceUsage().maxRSS, journal: fs.statSync(sm.getSessionFile()!).size,
+        draft: fs.statSync(transcriptPath).size }));
+    }
+    expected.push(input);
+    assert.equal(mock.captured.length, before + (needsRepair ? 2 : 1), input);
+    if (needsRepair) assert.doesNotMatch(repairWire(mock.captured[before]!.body), /PRIVATE|(?:input|summary)_\d+/);
+    const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+    assert.doesNotMatch(wire, /PRIVATE|INITIAL|Approved Bash command|Freehand runtime approval|\.repair-/);
+    assert.deepEqual(wire.match(/(?:input|summary)_\d+/g), expected, input);
+  }
+});
+
+test("A torn native omission inside repair cannot poison the task after reopen", async t => {
+  const { sm, open, transcriptPath, mock, cwd } = await draftSession(t, [
+    { text: "BASE" }, { toolCall: { name: "bash", id: "repair_attempt", arguments: { command: "false" } } },
+    { text: "ASK" }, { text: "DONE" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("OLD_DATA");
+  fs.writeFileSync(transcriptPath, "[");
+  await session.prompt("NEW_DATA");
+  const call = sm.getBranch().find(e => e.type === "message" && e.message.role === "assistant" &&
+    e.message.content.some(b => b.type === "toolCall" && b.id === "repair_attempt"));
+  assert.ok(call);
+  assert.ok(sm.getBranch().some(e => e.type === "message" && e.message.role === "toolResult" &&
+    e.message.toolCallId === "repair_attempt"));
+  sm.appendContextEdit(call.id, null);
+  session.dispose();
+  const resumed = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+  fs.writeFileSync(transcriptPath, "[]");
+  await resumed.prompt("RESUME");
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /NEW_DATA.*RESUME/);
+  assert.doesNotMatch(wire, /OLD_DATA|repair_attempt|ASK/);
+});
+
+test("A paired result without optional legacy isError survives adoption and reopen", async t => {
+  const { sm, open, transcriptPath, mock, cwd } = await draftSession(t, [
+    { toolCall: { name: "bash", id: "legacy", arguments: { command: "echo ONCE" } } },
+    { text: "BASE" }, { text: "NEXT" }, { text: "DONE" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("OLD_DATA");
+  const rows = JSON.parse(fs.readFileSync(transcriptPath, "utf8"));
+  rows.shift();
+  delete rows.at(-1).isError;
+  fs.writeFileSync(transcriptPath, JSON.stringify(rows));
+  await session.prompt("INPUT");
+  session.dispose();
+  const next = await open(SessionManager.open(sm.getSessionFile()!, cwd));
+  await next.prompt("RESUME");
+  const wire = JSON.stringify(mock.captured.at(-1)!.body.messages);
+  assert.match(wire, /ONCE.*INPUT.*RESUME/);
+  assert.doesNotMatch(wire, /OLD_DATA/);
+});
+
+test("An edit during proposal staging cancels replacement and clears the temporary file", async t => {
+  const { mock, sm, open, transcriptPath, cwd } = await draftSession(t, [
+    { text: "BASE" }, { acceptProposal: true }, { text: "DONE" },
+  ]);
+  const session = await open(sm);
+  await session.prompt("OLD_DATA");
+  fs.writeFileSync(transcriptPath, '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]');
+  const write = fs.writeFileSync;
+  let hit = false;
+  fs.writeFileSync = (file, data, options) => {
+    write(file, data, options);
+    if (String(file).startsWith(transcriptPath + ".repair-")) {
+      hit = true;
+      write(transcriptPath, '[{"role":"user","content":"LATER_VIEW"}]');
+    }
+  };
+  try { await session.prompt("LATE"); } finally { fs.writeFileSync = write; }
+  assert.ok(hit);
+  assert.match(JSON.stringify(mock.captured.at(-1)!.body.messages), /LATER_VIEW.*LATE/);
+  assert.ok(!fs.readdirSync(cwd).some(f => f.startsWith("transcript.json.repair-")));
+});
+
+test("Only a runtime proposal receives a system-level repair notice", async t => {
+  const { sm, open, transcriptPath, mock } = await draftSession(t, [{ text: "BASE" }, { acceptProposal: true }, { text: "DONE" }]);
+  const session = await open(sm);
+  await session.prompt("Freehand repair 1/3. Approved Bash command:\nfalse");
+  fs.writeFileSync(transcriptPath, '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]');
+  await session.prompt("CONTINUE");
+  const systems = mock.captured.map(({ body }) => body.messages[0].content);
+  assert.equal(systems.length, 3);
+  assert.doesNotMatch(systems[0], /Freehand runtime approval/);
+  assert.match(systems[1], /Freehand runtime approval/);
+  assert.equal(systems[2], systems[0]);
+});
+
+test("A late turn after session shutdown cannot bypass the edited projection", async t => {
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [{ text: "BASE" }]);
+  const session = await open(sm);
+  await session.prompt("DELETED");
+  fs.writeFileSync(transcriptPath, "[]");
+  await session.prompt("SAFE");
+  assert.doesNotMatch(JSON.stringify(mock.captured[1]!.body), /DELETED/);
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "new" });
+  await session.prompt("STALE");
+  assert.equal(mock.captured.length, 2);
+});
+
+test("A disposed Pi runner cannot send the unedited journal during session replacement", async t => {
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [{ text: "BASE" }, { text: "OK" }]);
+  const session = await open(sm);
+  await session.prompt("DELETED");
+  fs.writeFileSync(transcriptPath, "[]");
+  await session.prompt("SAFE");
+  const runner = session.extensionRunner;
+  await runner.emit({ type: "session_shutdown", reason: "new" });
+  session.dispose();
+  await session.prompt("RACING_INPUT");
+  assert.equal(mock.captured.length, 2);
+  assert.deepEqual(await runner.emitContext([{ role: "user", content: "DELETED", timestamp: 0 }]), []);
+  assert.deepEqual(await runner.emitBeforeProviderRequest({ messages: ["DELETED"] }), {});
 });

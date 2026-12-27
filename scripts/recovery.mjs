@@ -35,6 +35,7 @@ const command = `printf '%s' '${afterEdit}' > user-edit.tmp && mv -- user-edit.t
 let requests = [];
 let requestLog;
 let truncated = false;
+let repairing = false;
 function messageText(row) {
   return typeof row.content === "string" ? row.content
     : Array.isArray(row.content) ? row.content.map(block => block.text ?? "").join("") : "";
@@ -59,10 +60,16 @@ const server = http.createServer(async (req, res) => {
     usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
   })}\n\n`);
   res.writeHead(200, { "Content-Type": "text/event-stream" });
-  if (edit) {
+  const repair = repairing && body.messages.some(m => m.role === "user" && messageText(m).startsWith("Freehand repair"));
+  if (edit || repair) {
+    const damaged = JSON.stringify([...JSON.parse(afterEdit), { role: "assistant", content: [
+      { type: "toolCall", id: "DRAFT_SECRET", name: "bash", arguments: { command: "false" } },
+    ] }]);
+    const action = repair ? messageText(body.messages.at(-1)).split("Approved Bash command:\n")[1]
+      : repairing ? command.replace(afterEdit, damaged) : command;
     send({ role: "assistant" });
-    send({ tool_calls: [{ index: 0, id: "edit_once", type: "function",
-      function: { name: "bash", arguments: JSON.stringify({ command }) } }] });
+    send({ tool_calls: [{ index: 0, id: repair ? "fix" : "edit_once", type: "function",
+      function: { name: "bash", arguments: JSON.stringify({ command: action }) } }] });
     send({}, truncated ? "length" : "tool_calls");
   } else {
     send({ role: "assistant", content: text });
@@ -167,6 +174,7 @@ async function scenario(label, action) {
   const dir = path.join(output, label);
   fs.mkdirSync(dir, { mode: 0o700 });
   requests = [];
+  repairing = label.includes("_repair_");
   truncated = label.endsWith("_native-split");
   requestLog = path.join(dir, "wire.jsonl");
   const row = { label, pass: true };
@@ -184,6 +192,30 @@ try {
   for (const [i, from] of sdks.entries()) {
     for (const [j, to] of sdks.entries()) {
       if (j < i) continue;
+      for (const cut of ["before-repair", "torn-repair", "after-repair", "repair-stage", "repair-rename", "after-fix", "after-override", "after-rename", "after-confirmation"]) {
+        await scenario(`${i}-${from.version}_${j}-${to.version}_repair_${cut}`, async dir => {
+          await run(dir, from, newFile, "create", cut, "", "SIGKILL");
+          const before = snapshot(dir, "before");
+          assert.equal(before.malformed.length, Number(cut === "torn-repair"));
+          const entered = !["before-repair", "torn-repair"].includes(cut);
+          assert.equal(before.entries.some(e => e.customType === "she_pi_draft_repair"), entered);
+          await run(dir, to, newFile, "restore");
+          const after = snapshot(dir, "after");
+          const count = cut === "repair-stage" ? 5 : 4;
+          assert.equal(requests.length, count);
+          for (const request of requests.slice(2, -1)) {
+            const wire = request.messages.filter(m => ["user", "assistant", "tool"].includes(m.role));
+            assert.equal(wire.length, 1);
+            assert.match(messageText(wire[0]), /^Freehand repair/);
+            assert.doesNotMatch(JSON.stringify(wire), /DRAFT_SECRET|RESULT_ONCE|RESUME_ME/);
+          }
+          assert.doesNotMatch(JSON.stringify(requests.slice(2)), /REMOVE_ME|OLD_REPLY/);
+          assert.doesNotMatch(JSON.stringify(requests.at(-1)), /Approved Bash command|Freehand runtime approval/);
+          checkWire(requests.at(-1), cut);
+          assert.equal(after.entries.filter(e => e.message?.toolCallId === "fix").length, cut === "repair-rename" ? 0 : 1);
+          assert.equal(fs.readFileSync(path.join(dir, "effect"), "utf8"), "x");
+        });
+      }
       const upgrades = i === j ? [[oldFile, oldFile, "old-old"], [oldFile, newFile, "old-new"], [newFile, newFile, "new-new"]]
         : [[oldFile, newFile, "old-new"], [newFile, newFile, "new-new"]];
       for (const [fromExt, toExt, name] of upgrades) {

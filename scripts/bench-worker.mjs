@@ -104,6 +104,10 @@ for (let i = 0; i < turns; i++) {
   assert.equal(session.messages.at(-1)?.stopReason, "stop");
   results.push(measurement(from, to));
 }
+const disk = {
+  transcript: fs.statSync(transcriptPath, { throwIfNoEntry: false })?.size ?? 0,
+  journal: fs.statSync(sessionManager.getSessionFile(), { throwIfNoEntry: false })?.size ?? 0,
+};
 const reloadStart = metrics();
 await session.reload();
 const reloaded = metrics();
@@ -131,6 +135,6 @@ if (extension && trace) {
 console.log(JSON.stringify({
   boot, seedDone, ready: bound.at, startup: measurement(startup, bound),
   reload: measurement(reloadStart, reloaded), turns: results, gc,
-  peakRSSKiB: process.resourceUsage().maxRSS,
+  peakRSSKiB: process.resourceUsage().maxRSS, disk,
   loopDelayMs: { p50: delay.percentile(50) / 1e6, p95: delay.percentile(95) / 1e6, p99: delay.percentile(99) / 1e6 },
 }));

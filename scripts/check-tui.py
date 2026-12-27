@@ -34,6 +34,12 @@ class Provider(http.server.BaseHTTPRequestHandler):
         event = {"id": "chatcmpl-probe", "object": "chat.completion.chunk", "model": "demo",
                  "created": 1, "choices": [{"index": 0, "delta": {
                      "role": "assistant", "content": "REPLY" + str(len(requests))}, "finish_reason": "stop"}]}
+        if len(requests) == 3 and "Approved Bash command:" in str(body):
+            command = body["messages"][-1]["content"].split("Approved Bash command:\n")[-1]
+            event["choices"][0] = {"index": 0, "delta": {"role": "assistant", "tool_calls": [{
+                "index": 0, "id": "approve", "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps({"command": command})},
+            }]}, "finish_reason": "tool_calls"}
         self.wfile.write(f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode())
 
 
@@ -88,11 +94,31 @@ def exercise(root, server):
         wait(lambda: b"REPLY2" in screen)
         assert "DISCARD" not in str(requests[1]) and "EDITED" in str(requests[1])
         assert "REPLY1" in str(requests[1])
+        draft.write_text(json.dumps([
+            {"role": "user", "content": "KEPT"},
+            {"role": "assistant", "content": [{"type": "toolCall", "name": "bash",
+              "id": "WITHHELD", "arguments": {"command": "false"}}]},
+        ]))
+        send("QUEUED")
+        wait(lambda: b"REPLY4" in screen)
+        assert "Freehand repair" in str(requests[2])
+        assert all(token not in str(requests[2]) for token in ("WITHHELD", "EDITED", "KEPT", "QUEUED"))
+        assert all(token in str(requests[3]) for token in ("KEPT", "QUEUED", "REPLY2"))
+        assert all(token not in str(requests[3]) for token in ("WITHHELD", "EDITED", ".repair-"))
         send("/new")
-        wait(lambda: sockets() and old not in sockets())
+        if os.getenv("SHE_PI_TEST_SWITCH_RACE") == "1":
+            wait(lambda: not old.exists())
+        else:
+            wait(lambda: sockets() and old not in sockets() and b"New session started" in screen)
         send("FRESH")
-        wait(lambda: b"REPLY3" in screen)
-        assert "FRESH" in str(requests[2]) and "EDITED" not in str(requests[2])
+        wait(lambda: b"REPLY5" in screen or b"Freehand rejected input" in screen or len(requests) >= 5)
+        if b"Freehand rejected input" in screen:
+            assert len(requests) == 4
+            wait(lambda: b"New session started" in screen)
+            send("FRESH")
+        wait(lambda: b"REPLY5" in screen)
+        assert "FRESH" in str(requests[4])
+        assert all(token not in str(requests[4]) for token in ("KEPT", "EDITED", "DISCARD", "QUEUED", "REPLY2"))
         os.write(master, b"\x04")
         wait(lambda: child.poll() is not None)
         assert child.returncode == 0 and not sockets()
@@ -108,7 +134,7 @@ def exercise(root, server):
     # Force explicit loading with discovery disabled.
     subprocess.run([*args, "--no-extensions", "-e", str(extension), "-p", "PRINT"],
                    cwd=root, env=env, capture_output=True, timeout=20, check=True)
-    assert len(requests) == 4
+    assert len(requests) == 6
     for body in requests:
         assert [tool["function"]["name"] for tool in body["tools"]] == ["bash"]
         assert "transcript.json" in body["messages"][0]["content"]

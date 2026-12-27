@@ -14,7 +14,7 @@ const { values } = parseArgs({ options: {
   sdk: { type: "string" }, baseline: { type: "string" }, candidate: { type: "string" },
   out: { type: "string" }, scratch: { type: "string" }, runs: { type: "string", default: "5" },
   turns: { type: "string", default: "12" }, scenarios: { type: "string", default: "short,long,large,tools,tool-output,image,edits,trace" },
-  profiles: { type: "boolean" }, bodies: { type: "boolean" }, variants: { type: "string", default: "native,baseline,candidate" },
+  "pair-prompt": { type: "boolean" }, profiles: { type: "boolean" }, bodies: { type: "boolean" }, variants: { type: "string", default: "native,baseline,candidate" },
 } });
 assert(values.sdk && values.baseline && values.candidate && values.out,
   "Usage: node scripts/bench-pi.mjs --sdk DIST/index.js --baseline OLD/src/index.ts --candidate NEW/src/index.ts --out RESULTS");
@@ -125,7 +125,14 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
         Array.isArray(m.content) ? { content: m.content.map(block => block.type === "text"
           ? { ...block, text: strip(block.text) } : block).filter(block => block.type !== "text" || block.text !== "") } : {}),
     }))));
-    const wireDigest = sha(JSON.stringify(all.map(({ body }) => body))
+    const comparable = all.map(({ body }) => {
+      if (!values["pair-prompt"] || variant !== "candidate") return body;
+      const change = "Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing.";
+      const messages = body.messages.map(m => m.role === "system" || m.role === "developer"
+        ? { ...m, content: m.content.replace(change, "Keep tool calls paired with their results.") } : m);
+      return { ...body, messages };
+    });
+    const wireDigest = sha(JSON.stringify(comparable)
       .replaceAll(dir, "<bench-root>").replace(/elapsed \d+s/g, "elapsed <time>"));
     const transcriptBytes = fs.statSync(path.join(dir, "transcript.json"), { throwIfNoEntry: false })?.size ?? 0;
     if (values.bodies && repetition === 0) saveBodies();

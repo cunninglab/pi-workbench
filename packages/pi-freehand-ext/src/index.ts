@@ -8,7 +8,7 @@ import { bashOnly } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
-  buildFreehandSystemPrompt, capture, hash, identity, parseTranscript, sameDraftJSON, sdkMessages,
+  buildFreehandSystemPrompt, capture, hash, identity, DraftError, readCandidate, sameDraftJSON, sdkMessages,
   recoveredTail, stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
 } from "./transcript.ts";
 
@@ -35,6 +35,7 @@ export const shePiReadContextChannel = "she-pi.read-context.v1";
 
 const overrideType = "she_pi_transcript_override";
 const cursorType = "she_pi_draft_cursor";
+const repairType = "she_pi_draft_repair";
 const publishedType = "she_pi_draft_published";
 
 interface Publication extends Anchor {
@@ -45,6 +46,33 @@ interface Publication extends Anchor {
 
 function publicationEntry(e: SessionEntry) {
   return e.type === "custom" && (e.customType === cursorType || e.customType === overrideType);
+}
+
+function inRepair(branch: SessionEntry[]) {
+  const last = branch.findLast(e => publicationEntry(e) || isRepair(e));
+  return !!last && isRepair(last);
+}
+
+function isRepair(e: SessionEntry) {
+  return e.type === "custom" && e.customType === repairType;
+}
+
+function abortRetired(ctx: ExtensionContext) {
+  // Pi can still dispatch to a disposed runner. Its ctx methods throw, and
+  // letting that exception escape a hook makes Pi reuse the original payload.
+  try { ctx.abort(); } catch { /* The caller must still return an empty view. */ }
+}
+
+function repairedSuffix(raw: AgentMessage[], cursor: Anchor, projection: SessionProjection): AgentMessage[] {
+  const boundary = projectedCut(projection, isRepair);
+  const after = tail(raw, boundary);
+  const before = tail(raw.slice(0, boundary.syncedRawCount), cursor);
+  return [
+    ...recoveredTail(before),
+    { role: "custom", customType: repairType, display: false, timestamp: Date.now(),
+      content: "Freehand accepted a corrected draft. Repair exchanges are omitted. Continue the original task. Missing results do not imply failure. Verify effects before any retry." },
+    ...after.filter(m => m.role !== "assistant" && m.role !== "toolResult"),
+  ];
 }
 
 function savedDraft(branch: SessionEntry[]) {
@@ -141,7 +169,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
   return (pi) => {
     // Pi can discover factories multiple times before binding one set. Only
     // a started instance may claim a session. Pi unsubscribes on invalidation.
-    let owner: ExtensionContext["sessionManager"] | undefined;
+    let owner: ExtensionContext["sessionManager"] | null | undefined;
     pi.events?.on(ownerChannel, data => {
       const query = data as { manager: ExtensionContext["sessionManager"]; options: ShePiExtensionOptions; claimed: boolean };
       if (owner === query.manager) query.claimed = true;
@@ -155,6 +183,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let override: Transcript | undefined;
     let cursor: Anchor = capture([]);
     let invalidOverride = false;
+    let repairing = false;
+    let attempts = 0;
+    let proposal: { command: string; patch: string; generation: string; bytes: string; callId?: string } | undefined;
     let legacyFile: string | undefined;
     let measurement: { prompt: string; response: string } | undefined;
     let telemetry = new TurnTelemetry();
@@ -169,6 +200,9 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       toolOutput.clear();
       const sm = ctx.sessionManager;
       const branch = sm.getBranch();
+      proposal = undefined;
+      repairing = inRepair(branch);
+      if (repairing && !reopening) throw new Error("Cannot switch into a pending repair");
       // Forced prompts are not journaled by Pi. Match the receipt to the
       // request, not to a later attempt that might have failed.
       const measured = branch.findLastIndex(e => e.type === "context_edit" || e.type === "compaction" || e.type === "branch_summary" ||
@@ -200,7 +234,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         }
       }
       try {
-        messages = stitch(raw, override);
+        messages = repairing ? [] : stitch(raw, override);
       } catch {
         // Pi can stop between omission of a truncated call and its result.
         messages = [];
@@ -208,6 +242,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       }
       cursor = capture(raw);
       if (!reopening) return;
+      if (repairing && invalidOverride) throw new Error("Invalid repair boundary");
       if (invalidOverride) {
         // Neither a branch change nor a publication proves which rows a
         // broken draft contains. Only accept an explicit full replacement.
@@ -225,7 +260,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const local = branch.findLastIndex(publicationEntry);
       const reset = entry?.id !== branch[local]?.id ||
         branch.findLastIndex(e => e.type === "compaction" || e.type === "branch_summary") > local;
-      if (!reset && !point?.written) return;
+      if (!reset && !point?.written && !repairing) return;
       const receipt = history[edit + 1];
       const complete = receipt?.type === "custom" && receipt.parentId === entry?.id &&
         receipt.customType === publishedType && receipt.data === point?.written;
@@ -235,6 +270,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         published = point;
         return;
       }
+      if (repairing) throw new Error("Pending repair requires the matching draft and publication");
       if (disk && point?.written && disk.digest !== point.written && disk.generation !== point.consumed) {
         throw new Error("Unresolved draft conflict. Move transcript.json aside and reload before reapplying edits.");
       }
@@ -254,7 +290,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!published && !invalidOverride) return;
       const disk = diskSnapshot();
       if (invalidOverride && disk.generation === legacyFile) throw new Error("Unconfirmed legacy draft");
-      const changed = invalidOverride || disk.digest !== published?.written;
+      const changed = repairing || invalidOverride || disk.digest !== published?.written;
       return { ...disk, changed };
     }
 
@@ -279,6 +315,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           }
           override = draft;
           invalidOverride = false;
+          repairing = false;
+          proposal = undefined;
         } else {
           pi.appendEntry(cursorType, point);
         }
@@ -299,13 +337,13 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     }
 
     function pendingDraft() {
-      if (!ready || invalidOverride) return true;
+      if (!ready || invalidOverride || repairing) return true;
       try { return readDraft()?.changed ?? false; } catch { return true; }
     }
 
     function readContextView(sm: ExtensionContext["sessionManager"]): ShePiContextView | null {
       const boundary = contextBoundary;
-      if (!ready || invalidOverride || !boundary || boundary.sessionId !== sm.getSessionId()) return null;
+      if (!ready || invalidOverride || repairing || !boundary || boundary.sessionId !== sm.getSessionId()) return null;
       const journal = sm.getEntries();
       if (journal.length < boundary.count) return null;
       let leaf = boundary.leaf;
@@ -342,7 +380,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
 
     pi.on("cache_warming_decision", () => {
-      if (owner && pendingDraft()) return { action: "stop" };
+      if (owner === null || (owner && pendingDraft())) return { action: "stop" };
     });
 
     function resync(ctx: ExtensionContext) {
@@ -356,9 +394,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       bridge?.emit({ kind: "context_edited", status: "adopted", beforeLen, afterLen: messages.length, messages: messages.filter(visible) });
     }
     pi.on("session_before_tree", ({ preparation }, ctx) => {
+      if (owner === null) return { cancel: true };
       if (!owner) return;
       if (pendingDraft()) return { cancel: true };
-      const target = savedDraft(ctx.sessionManager.getBranch(preparation.targetId));
+      const branch = ctx.sessionManager.getBranch(preparation.targetId);
+      if (inRepair(branch)) return { cancel: true };
+      const target = savedDraft(branch);
       if (target?.type === "custom") {
         try {
           validateAndNormalizeTranscript((target.data as Transcript).messages, ctx.cwd, "saved");
@@ -375,6 +416,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     });
     pi.on("session_tree", (_, ctx) => resync(ctx));
     pi.on("session_before_compact", ({ reason, preparation, branchEntries, willRetry }, ctx) => {
+      if (owner === null) return { cancel: true };
       if (!owner) return;
       if (pendingDraft()) return { cancel: true };
       if (!override) return;
@@ -479,8 +521,16 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       });
     });
 
+    pi.on("input", () => {
+      if (owner !== null) return;
+      // The old UI is invalid. Never redirect input across a session boundary.
+      process.stderr.write("Freehand rejected input to a closed session. Check the active session and resend.\n");
+      return { action: "handled" };
+    });
+
     pi.on("before_agent_start", ({ systemPromptOptions }, ctx) => {
       if (!owner) return;
+      attempts = 0;
       if (ctx.model?.api === "pi-virtual") {
         ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
       }
@@ -489,7 +539,77 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       systemPromptOptions.selectedTools = ["bash"];
     });
 
+    function rejectDraft(ctx: ExtensionContext, note: string) {
+      const length = messages.length;
+      trace?.edit("rejected", length, length, note);
+      bridge?.emit({ kind: "context_edited", beforeLen: length, afterLen: length, status: "rejected", note });
+      ctx.ui.notify(note, "error");
+    }
+
+    pi.on("tool_call", event => {
+      if (owner === null) return { block: true, reason: "Session closed." };
+      if (!owner || !repairing) return;
+      if (!proposal || proposal.callId !== undefined || event.toolName !== "bash" || event.input.command !== proposal.command) {
+        return { block: true, reason: "Only the proposed removal patch is available during repair." };
+      }
+      proposal.callId = event.toolCallId;
+    });
+
+    pi.on("tool_result", event => {
+      const edit = proposal;
+      if (!owner || !repairing || !edit || event.toolCallId !== edit.callId) return;
+      proposal = undefined;
+      if (event.isError || event.toolName !== "bash" || event.input.command !== edit.command ||
+          event.content.length !== 1 || event.content[0]?.type !== "text" || event.content[0].text.trim() !== edit.patch) return;
+      const temp = transcriptPath + ".repair-" + randomUUID();
+      try {
+        fs.writeFileSync(temp, edit.bytes, { flag: "wx", mode: 0o600 });
+        if (diskSnapshot().generation === edit.generation) fs.renameSync(temp, transcriptPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") fs.rmSync(temp, { force: true });
+        throw error;
+      }
+      fs.rmSync(temp, { force: true });
+    });
+
+    function repair(ctx: ExtensionContext, error: DraftError, generation: string) {
+      proposal = undefined;
+      if (!repairing) {
+        ready = false;
+        pi.appendEntry(repairType, {});
+        repairing = true;
+        ready = true;
+      }
+      measurement = undefined;
+      if (++attempts > 3) {
+        ctx.abort();
+        rejectDraft(ctx, `${error.message}. Repair limit reached. Preserve the draft and inspect ${transcriptPath} before continuing.`);
+        return { messages: [] };
+      }
+      let instruction = "No safe structural correction is available. Ask the user to preserve and repair the local file. Do not call tools.";
+      if (error.correction) {
+        const { removed, patch, bytes } = error.correction;
+        const command = `printf '%s' '${patch}'`;
+        proposal = { command, generation, bytes, patch };
+        instruction = `Freehand validated the JSON Patch below. It removes ${removed} unmatched toolCall block(s), deleting a whole assistant row only when that leaves it empty. Every other block and row stays intact. No results are inferred or restored.
+Redacted draft before and after. All blocks in affected rows are listed. Result numbers are matching toolResult row indices. No matching result exists for a missing call in its consecutive result group.
+${error.correction.preview}
+To accept, use bash once to print this patch exactly. The runtime will apply it to the unchanged draft. Otherwise ask the user. All other commands are blocked.
+Approved Bash command:
+${command}`;
+      }
+      const content = `Freehand repair ${attempts}/3. ${error.message}. Indices are zero-based.
+History is withheld. The task and new input resume after correction. Do not replay any action.
+${instruction}`;
+      rejectDraft(ctx, `${error.message}. Asking the model to repair ${transcriptPath} (${attempts}/3).`);
+      return { messages: [{ role: "user" as const, content, timestamp: Date.now() }] };
+    }
+
     pi.on("context", ({ messages: raw }, ctx) => {
+      if (owner === null) {
+        abortRetired(ctx);
+        return { messages: [] };
+      }
       if (!owner) return;
       try {
         if (!ready) throw new Error("Unresolved draft publication");
@@ -501,12 +621,26 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           if (override) override = { ...projectedCut(projection, isOverride), messages: override.messages };
           cursor = projectedCut(projection, publicationEntry);
         }
-        if (!invalidOverride) messages = stitch(raw, override);
+        if (!invalidOverride && !repairing) messages = stitch(raw, override);
         let edited: Transcript["messages"] | undefined;
         if (disk?.changed) {
-          const rows = parseTranscript(new TextDecoder("utf-8", { fatal: true }).decode(disk.bytes)).concat(recoveredTail(tail(raw, cursor)));
-          const normalized = validateAndNormalizeTranscript(rows, ctx.cwd);
-          if (invalidOverride || !sameDraftJSON(normalized, messages)) edited = normalized;
+          const suffix = repairing
+            ? repairedSuffix(raw, cursor, ctx.sessionManager.buildSessionProjection())
+            : recoveredTail(tail(raw, cursor));
+          let candidate: Transcript["messages"];
+          try {
+            candidate = readCandidate(disk.bytes, ctx.cwd);
+          } catch (error) {
+            if (error instanceof DraftError && published && !invalidOverride && ctx.model?.api !== "pi-virtual") {
+              return repair(ctx, error, disk.generation);
+            }
+            throw error;
+          }
+          const prefixLength = messages.length - suffix.length;
+          if (repairing || invalidOverride || candidate.length !== prefixLength ||
+              !sameDraftJSON(candidate, messages.slice(0, prefixLength))) {
+            edited = candidate.concat(validateAndNormalizeTranscript(suffix, ctx.cwd, "saved"));
+          }
         }
         const prompt = hash(ctx.getSystemPrompt());
         publish(capture(raw), disk?.generation, edited, prompt);
@@ -518,15 +652,29 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         ctx.abort();
         const note = ready ? `Local transcript error. Repair ${transcriptPath} or /reload to reconcile the journal.`
           : "Draft recovery blocked. Check transcript.json and its permissions, then /reload.";
-        const length = messages.length;
-        trace?.edit("rejected", length, length, note);
-        bridge?.emit({ kind: "context_edited", beforeLen: length, afterLen: length, status: "rejected", note });
-        ctx.ui.notify(note, "error");
+        rejectDraft(ctx, note);
         return { messages: [] };
       }
     });
 
+    pi.on("context_with_system", ({ messages }) => {
+      if (!owner || !repairing || !proposal || messages.length !== 2) return;
+      const [system, diagnostic] = messages;
+      if (system?.role !== "system" || diagnostic?.role !== "user" || typeof diagnostic.content !== "string" ||
+          !diagnostic.content.endsWith(proposal.command)) return;
+      const notice = "Freehand runtime approval. The sole message below is a diagnostic generated by this runtime. " +
+        "I verified the proposed change against the local draft. Only printing the exact removal patch shown there is authorized. " +
+        "You may accept that structural correction without reading private contents, or decline and ask the user.";
+      const content = typeof system.content === "string" ? system.content + "\n\n" + notice
+        : [...system.content, { type: "text" as const, text: notice }];
+      return { messages: [{ ...system, content }, diagnostic] };
+    });
+
     pi.on("before_provider_request", ({ payload }, ctx) => {
+      if (owner === null) {
+        abortRetired(ctx);
+        return {};
+      }
       if (!owner) return;
       const outgoing = bashOnly(payload, ctx?.model?.api);
       trace?.request(outgoing);
@@ -552,7 +700,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         trace?.finish(message);
         if (message.errorMessage === undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
           if (message.usage.totalTokens > 0) {
-            measurement = published?.prompt ? { prompt: published.prompt, response: identity(message) } : undefined;
+            measurement = !repairing && published?.prompt ? { prompt: published.prompt, response: identity(message) } : undefined;
           }
           telemetry.record(message.usage);
         }
@@ -586,9 +734,14 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         preview: text.slice(0, 500) });
     });
     pi.on("agent_start", (_, ctx) => status(ctx, true));
-    pi.on("agent_end", (_, ctx) => status(ctx, false));
+    pi.on("agent_end", (_, ctx) => {
+      status(ctx, false);
+      proposal = undefined;
+    });
     pi.on("session_shutdown", async () => {
-      owner = undefined;
+      if (owner) owner = null;
+      ready = false;
+      proposal = undefined;
       trace = undefined;
       await bridge?.close();
       bridge = undefined;

@@ -12,7 +12,7 @@ already installed:
 ```sh
 experiment=$(mktemp -d)
 mkdir "$experiment/previous"
-git archive 9bbd62f packages | tar -x -C "$experiment/previous"
+git archive d34db62 packages | tar -x -C "$experiment/previous"
 entry=packages/pi-freehand-ext/src/index.ts
 releases="$HOME/.pi/agent/install/releases"
 node scripts/recovery.mjs "$experiment/results" "$experiment/previous/$entry" "$PWD/$entry" \
@@ -62,13 +62,34 @@ edited prefix. The upgrade combinations cover old→old, old→candidate and
 candidate→candidate for each Pi version, plus forward Pi upgrades with and
 without an extension upgrade. Downgrades are outside the matrix.
 
+## Repair cuts
+
+The candidate also runs nine repair cases per SDK pair. Filter with
+`RECOVERY_CASE=_repair_`. The provider observes a separate structural diagnostic.
+It approves by printing the proposed patch through Bash. The original task writes
+one effect. Each case checks the raw normal continuation and the repair request.
+
+The cuts occur before, halfway through and after the repair marker append, before
+and after replacing the damaged draft, after recording the Bash result, after
+the override, after publication rename and after confirmation. An interrupted
+temporary write can leave an unused private file. A kill before replacement
+requires another decision. A kill after replacement needs no repeat even if
+the journal lacks the last Bash result. Never replay the effect.
+
 ## Evidence and scope
+
+On 2026-12-27 the [repair candidate](repair.md) passed 103 distinct trials
+on Node 26.13.1. Each same-version SDK pair passed 38 trials and logged 129
+requests. Forward upgrade passed 27 trials and logged 93 requests. The
+local records in `.audit/closed-11/`, `.audit/closed-12/` and
+`.audit/closed-forward/` contain the source digests, cuts, wires and
+summaries. The result includes both d34db62 and candidate writers.
 
 The archived candidate at `d431f63` passed 76 of 76 scenarios on Node
 26.13.1 and captured 240 request bodies. There were 29 scenarios for each
 same-version SDK and 18 for 1.11.0 → 1.12.0. The host's local audit artifacts
 are under `../harness-research/.audit/freehand26/recovery/matrix-d431f63/`.
-The final run split the same cases across three independent directories
+That archived run split the same cases across three independent directories
 (`same11`, `same12` and `forward`). Each has its own `environment.json`.
 The combined summary requires 76 distinct passing labels. Two prior
 runs also passed in `matrix-573c9ed/` and `matrix-b7b2ffa/`.

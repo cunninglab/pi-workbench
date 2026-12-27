@@ -32,7 +32,8 @@ if (cut !== "none") {
     if (row?.message?.role === "toolResult" && row.message.toolCallId === "edit_once" && cut === "before-result") {
       kill(cut);
     }
-    const torn = row?.message?.role === "toolResult" && row.message.toolCallId === "edit_once"
+    if (row?.customType === "she_pi_draft_repair" && cut === "before-repair") kill(cut);
+    const torn = row?.customType === "she_pi_draft_repair" ? "torn-repair" : row?.message?.role === "toolResult" && row.message.toolCallId === "edit_once"
       ? "torn-result" : row?.customType === "she_pi_transcript_override" ? "torn-override"
         : renamed && row?.customType === "she_pi_draft_published" ? "torn-confirmation" : undefined;
     if (cut === torn) {
@@ -40,6 +41,8 @@ if (cut !== "none") {
       kill(cut);
     }
     const result = append(file, data, ...args);
+    if (cut === "after-repair" && row?.customType === "she_pi_draft_repair") kill(cut);
+    if (cut === "after-fix" && row?.message?.toolCallId === "fix") kill(cut);
     if (cut === "after-truncated-result" && row?.message?.role === "toolResult") kill(cut);
     if (cut === "after-native-omit" && row?.type === "context_edit") kill(cut);
     if (row?.customType === "she_pi_transcript_override") {
@@ -50,7 +53,10 @@ if (cut !== "none") {
     return result;
   };
   fs.renameSync = (source, destination) => {
+    const replacement = String(source).startsWith(transcriptPath + ".repair-") && destination === transcriptPath;
+    if (replacement && cut === "repair-stage") kill(cut);
     const result = rename(source, destination);
+    if (replacement && cut === "repair-rename") kill(cut);
     if (publishingEdit && destination === transcriptPath) {
       renamed = true;
       if (cut === "after-rename") kill(cut);

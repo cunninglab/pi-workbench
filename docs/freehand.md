@@ -1,5 +1,9 @@
 # Freehand acceptance contract · 2026-12-26
 
+The [repair contract](repair.md) supersedes the earlier blanket stop on malformed
+disk drafts. It keeps normal transport blocked and permits an isolated structural
+diagnostic on a trusted physical model. Additional tests cover the approval path.
+
 Baseline is 9bbd62f (production source 8481c46). Test against real Pi with one
 writer, local physical models, an isolated home, synthetic sessions and no
 service. A smaller implementation that loses any of these properties fails.
@@ -13,7 +17,7 @@ service. A smaller implementation that loses any of these properties fails.
   subsequent native messages. A validated edit supersedes the prefix even on
   HTTP failure. Persist intent, atomically replace the file, then confirm.
   A missing file on reopen can restore only journaled content. A conflict,
-  incomplete initialization or invalid input must stop before transport.
+  incomplete initialization or invalid input must stop normal task transport.
 * Preserve accepted deletions and new input through resume and compaction,
   including equal timestamps and interrupted Bash. Never infer execution from
   an absent result. A known result is paired once. No automatic replay.
@@ -89,7 +93,7 @@ npm run check:pi -- "$next"
 | agent-session.js, agent-session-runtime.js | Session shutdown precedes replacement or reload. Plain SDK dispose alone does not dispatch shutdown. The Hub explicitly emits it. Check socket replacement, removal, fresh draft paths and branch state. |
 | extensions/runner.js, sdk.js | Context receives cloned conversation rows. Pi restores system and tool state. Handlers can replace previous results. Test the actual adapter output after an earlier plugin changes it. |
 | session-manager.js | Journal entries include parents, custom entries have no visible message, and projection applies native omissions. The marker survives removal of the message next to it. Test live changes, equal timestamps, branch navigation and interruption. |
-| agent-session.js, extensions/runner.js | Pi catches hook exceptions and may otherwise continue. Ordinary requests must abort on invalid drafts. Edited compaction depends on mutable preparation. Freezing that event is an upstream-change simulation. The old hook leaked a fourth request. The new one cancels. |
+| agent-session.js, extensions/runner.js | Pi catches hook exceptions and may otherwise continue. Ordinary requests must stop on invalid drafts. Edited compaction depends on mutable preparation. Freezing that event is an upstream-change simulation. The old hook leaked a fourth request. The new one cancels. |
 | cache-warmer.js, agent-session.js | Warming can replay the prior request without another context transform. Check the actual SDK decision hook on changed, unreadable and clean files. Test threshold and overflow separately. |
 | pi-ai/dist/api, pi-agent-core/dist | Provider conversion and transport follow context. Preserve zeroed receipts for unmeasured assistants and one matching measured response. Verify output budget changes after edits, prompt changes and model round trips. |
 
@@ -130,7 +134,7 @@ An empty new session returns an empty `messages` array with a revision.
 
 1. Read the draft once if a publication exists and hash its actual bytes.
    Decode and validate only changed content. Encountering invalid UTF-8
-   aborts before an override, just like invalid JSON.
+   prevents adoption, just like invalid JSON.
 2. Recover the suffix after an accepted edit from Pi. Re-project when a
    native context edit has moved the boundary. Validate pending tool pairs.
 3. Publish the next working view before dispatch. The visible array

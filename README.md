@@ -19,7 +19,7 @@ Freehand and Sidechat run in Pi. The optional Session Hub includes the Web clien
 | SSH-only remote VPS | Start `npm run hub` on VPS, run `ssh -L 7420:127.0.0.1:7420 <host>`, open locally. |
 | Multi-device (Desktop + Phone) | Run `npm run hub -- --allow-host laptop.example.ts.net --trust-proxy` behind an HTTPS proxy that preserves Host and overwrites X-Forwarded-Proto. Keep the Hub bound to loopback. |
 
-Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Repeat `--allow-host` to add to comma-separated `SHE_PI_ALLOW_HOSTS`. Each browser origin must match the request host and port. Enable `--trust-proxy` or `SHE_PI_TRUST_PROXY=1` only when the proxy controls the forwarded protocol header.
+Use `--host` and `--port` to override `SHE_PI_HOST` and `SHE_PI_PORT`. Use `127.0.0.1`, `localhost` or `::1` only. Repeat `--allow-host` to add to comma-separated `SHE_PI_ALLOW_HOSTS`. Each browser origin must match the request host and port. Enable `--trust-proxy` or `SHE_PI_TRUST_PROXY=1` only when the proxy controls the forwarded protocol header.
 
 Pi exposes installed skills through `/skill:<name>`. For example, invoke the pstack why skill with `/skill:why PROBE` in Pi.
 
@@ -71,8 +71,7 @@ working view through the point of opening, including any results you want to ret
 entries after open are appended. The extension cannot tell which older rows are on disk.
 
 The Anthropic OAuth adapter spells Pi's single `bash` tool as `Bash` on the wire.
-Use one Freehand release per loader. A second discovery of the same release is supported.
-Run the Hub with the same extension sources as automatic discovery. Trust installed plugins
+Use one Freehand release per loader. The Hub starts headless sessions with its own Freehand factory. It does not load terminal or project extensions. Skills and project instructions still apply. Trust installed terminal plugins
 to preserve the Bash loadout, draft checks and outgoing requests. Pi permits a later hook
 to change an earlier hook's result.
 

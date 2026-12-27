@@ -22,7 +22,7 @@ const hub = await createHubServer({
   webDir: process.env.SHE_PI_WEB_DIR,
   token: process.env.SHE_PI_TOKEN,
 });
-const addr = `http://${hub.host}:${hub.port}`;
+const addr = `http://${hub.host === "::1" ? "[::1]" : hub.host}:${hub.port}`;
 console.log(
   process.env.SHE_PI_TOKEN
     ? `she-pi hub listening on ${addr} (using configured SHE_PI_TOKEN)`

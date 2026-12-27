@@ -93,7 +93,7 @@ export class Spawner {
     const settingsManager = offline ? SettingsManager.inMemory() : SettingsManager.create(cwd, agentDir);
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir, settingsManager,
-      noExtensions: offline, noSkills: offline, noPromptTemplates: offline,
+      noExtensions: true, noSkills: offline, noPromptTemplates: offline,
       noThemes: offline, noContextFiles: offline,
       extensionFactories: [createShePiExtension({
         runtimeDir: this.options.runtimeDir, enableBridge: true, ownerKind: "hub-headless",

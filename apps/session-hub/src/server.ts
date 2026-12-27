@@ -63,7 +63,8 @@ input,button{display:block;width:100%;box-sizing:border-box;margin:.75rem 0;padd
 const defaultWeb = path.resolve(import.meta.dirname, "../web/public");
 
 export async function createHubServer(options: HubServerOptions = {}): Promise<HubServerHandle> {
-  const host = options.host ?? defaultHost;
+  const host = options.host === "localhost" ? defaultHost : options.host ?? defaultHost;
+  if (host !== defaultHost && host !== "::1") throw new TypeError("Use a loopback address for the Hub");
   const token = options.token ?? generateToken();
   // RFC 6265 cookie-octet, since the bootstrap cookie carries the token verbatim.
   if (!/^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$/.test(token)) {

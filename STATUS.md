@@ -1,9 +1,21 @@
-# she-pi · isolated maintenance candidate · 2026-12-26
+# she-pi · active deployment · 2026-12-26
 
-- Worktree `she-pi-next`, branch `work/freehand-contracts`, base `9bbd62f`. Live main stays on production sources `8481c46` with unmodified Pi 1.12.0. No global install change, deployment, push or service restart.
-- [Acceptance and upgrade checks](docs/freehand.md). Candidate runtime `d431f63` passed 100 tests per SDK, strict TypeScript 5.9.3, Chromium and real bundled CLI checks on Pi 1.11.0 and 1.12.0. The [recovery matrix](docs/recovery.md) passed 76 cases with 240 HTTP requests. Independent review and local SSE checks passed. The [benchmark](docs/bench-pi.md) passed 115 processes and 2,460 requests.
-- Performance is mixed. First long trace and median large-history latency improved. Image and large tool output medians increased on the final comparison and eight-run repeats. No speedup guarantee. Local raw evidence is indexed in `../harness-research/.audit/freehand26/README.md`.
-- One writer and a physical model. Trust all installed plugins. Use one Freehand version per loader and reload only while idle. Tree summaries read raw history. Navigate without summaries after editing.
-- Invalid edits block transport. If a native result is unpaired or the saved view is invalid, inspect Bash effects and replace the whole view through session open. Never assume an unrecorded action failed. Preserve the journal, draft and traces together before rollback.
-- [Bridge and calltrace](docs/io-evidence.md) are optional. A disconnected reader needs a fresh snapshot. Treat trace text as sensitive. Keep the model surface Bash-only and the Hub loopback-only.
-- Use `npm test` before touching the live service. Deployment, push and restart need authorization. Cross-project research belongs in harness-research and multi-topic agent work in she.
+## Live state
+
+- Local main fast-forwarded from `9bbd62f` to `52ef073`. Its runtime matches `d431f63`. The global extension still links to this checkout. Unmodified Pi 1.12.0, Node 26.13.1. Local deployment only.
+- Restarted she-pi-hub.service once after verification. The new process read all five extension sources and listened only on 127.0.0.1:7420. Authenticated sessions returned 200, unauthenticated 401. All 19 previous IDs and the attached TUI process and socket survived the restart.
+- New Pi sessions and the Hub use the release. The existing TUI is streaming with the previous code. Its one-time reload is waiting for an idle turn and empty editor.
+
+## Checks and recovery
+
+- [Acceptance and upgrade checks](docs/freehand.md). Candidate and local main each passed strict TypeScript 5.9.3, 100 tests and real CLI checks with Pi 1.12.0. The candidate also passed on Pi 1.11.0. [Recovery matrix](docs/recovery.md) passed 76 cases and 240 requests. Independent review and loopback SSE probes passed.
+- After restart, global auto-discovery used only Bash and retained both results after a self-edit. A separate temporary TUI, loopback provider and Chromium exercised production Web, Hub, SSE, Bridge, Bash, pending edits and idle reload. One side effect, one paired result, deleted text absent. Removed the fixture. No external model call was required.
+- Local backup branch `backup/freehand-20261226-9bbd62f`. Private bundle, file snapshot, checksums, rollback instructions and rollout logs in `~/.local/state/she-pi/rollbacks/freehand-52ef073/`. A separate restore recreated the original tree. On the old checkout one Chromium scroll check measured 31 ms against a 30 ms limit. The unchanged rerun passed all 68 tests. Preserve subsequent work before rollback. Never overwrite live sessions with the backup automatically.
+- [Performance](docs/bench-pi.md) is mixed. First long traces and large-history medians improved. Image and large tool output medians increased in both final comparisons. Earlier raw evidence is in `../harness-research/.audit/freehand26/README.md`.
+
+## Operating limits
+
+- One writer, one Freehand release per loader, physical models and trusted plugins. Only reload while idle. After edits, navigate trees without a summary. Virtual routers and other plugins can read raw history.
+- Invalid drafts stop transmission. For an orphaned native result or invalid saved view, check actual effects and replace the whole view through session open. Never assume a missing Bash result means the command failed.
+- [Bridge and calltrace](docs/io-evidence.md) are optional. Reconnect for a fresh snapshot. Traces retain sensitive text even after edits. Keep Bash as the only model tool and bind the Hub exclusively to loopback.
+- Run `npm test` before touching the live service. Further restarts and pushes require authorization. Cross-project research belongs in harness-research and multi-topic agent work in she.

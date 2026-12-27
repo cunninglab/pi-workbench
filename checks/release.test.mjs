@@ -84,6 +84,29 @@ test("Hub embeds its Freehand revision and both include the private protocol", t
   assert.throws(() => verify(lock, sdk), /digest/);
 });
 
+test("Pi discovers only Freehand and Sidechat from the repository package", async t => {
+  const { src, out } = fixture(t);
+  fs.copyFileSync(path.join(root, "package.json"), path.join(src, "package.json"));
+  fs.writeFileSync(path.join(src, "extensions/future.ts"), "export default function () {}\n");
+  const { DefaultResourceLoader, SettingsManager } = await import(sdk);
+  const cwd = path.join(path.dirname(out), "project");
+  const agentDir = path.join(path.dirname(out), "agent");
+  fs.mkdirSync(cwd);
+  fs.mkdirSync(agentDir);
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [src] }));
+
+  const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: SettingsManager.create(cwd, agentDir) });
+  await loader.reload();
+  const { errors, extensions } = loader.getExtensions();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(extensions.map(e => path.relative(src, e.path)), [
+    "extensions/freehand/src/index.ts",
+    "extensions/sidechat/src/index.ts",
+  ]);
+  assert.deepEqual(extensions.flatMap(e => [...e.commands.keys()]).sort(), ["btw", "side"]);
+  assert.deepEqual(extensions.flatMap(e => [...e.tools.keys()]), []);
+});
+
 test("Pi discovers each local package alone and in either order without the checkout", async t => {
   const { src, out, build } = fixture(t);
   const { packages: [freehand, sidechat] } = verify(build(), sdk);

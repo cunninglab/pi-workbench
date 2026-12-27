@@ -94,10 +94,11 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
     child.on("close", (...exit) => resolve(exit));
   }).finally(() => clearTimeout(timeout));
   const elapsed = performance.now() - start;
+  const all = plan.bodies;
+  const saveBodies = () => fs.writeFileSync(path.join(out, tag + ".json.gz"), gzipSync(JSON.stringify(all)));
   try {
     assert.equal(code, 0, stderr || stdout || signal);
     const metrics = JSON.parse(stdout);
-    const all = plan.bodies;
     assert.equal(all.length, turns * (toolScenario(scenario) ? 4 : 1));
     let prior;
     const messageSets = all.map(({ body }, i) => {
@@ -125,11 +126,12 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
     const wireDigest = sha(JSON.stringify(all.map(({ body }) => body))
       .replaceAll(dir, "<bench-root>").replace(/elapsed \d+s/g, "elapsed <time>"));
     const transcriptBytes = fs.statSync(path.join(dir, "transcript.json"), { throwIfNoEntry: false })?.size ?? 0;
-    if (values.bodies && repetition === 0) fs.writeFileSync(path.join(out, tag + ".json.gz"), gzipSync(JSON.stringify(all)));
+    if (values.bodies && repetition === 0) saveBodies();
     return { tag, scenario, variant, repetition, elapsed, firstRequestMs: all[0].at - start,
       finalRequestBytes: all.at(-1).bytes, transcriptBytes, messageDigest: sha(normalized), wireDigest, ...metrics };
   } catch (err) {
-    return { tag, scenario, variant, repetition, elapsed, code, signal, stderr, stdout, error: String(err), requests: plan.bodies.length };
+    if (values.bodies) saveBodies();
+    return { tag, scenario, variant, repetition, elapsed, code, signal, stderr, stdout, error: String(err), requests: all.length };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

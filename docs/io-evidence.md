@@ -19,8 +19,9 @@ A newline commits a trace record. Reopening discards a suffix lacking a newline,
 | Bind a successor immediately after closing a listener | The old close callback removes the new socket pathname |
 | Send Bedrock bytes and tuples containing a synthetic API key to calltrace | The persisted records contain byte values and the key |
 | Truncate the first blob just before the outer closing brace and newline, then reopen | The scanner treats the nested closing brace as complete and a new request refers to the torn record |
+| Send Google `config.tools[].functionDeclarations` and Bedrock `toolConfig.tools[].toolSpec` | Tool summaries omit Bash |
 
-The red runs are `red.log` and `red-close.log`. The final targeted run is `final-targeted.log`. Pi 1.12.0's Bedrock ConverseStream code constructs `image.source.bytes` from base64 before passing the request to `onPayload`. Its Gemini Interactions code uses `mime_type`. The existing real Pi trace test uses a loopback Chat Completions server and a real image attachment. The Bedrock and Gemini tests exercise the SDK request shapes directly, without using those providers' online APIs.
+The red runs are `red.log`, `red-close.log` and `red-tool-summary.log`. The final targeted run is `final-targeted.log`. Pi 1.12.0's Bedrock ConverseStream code constructs `image.source.bytes` from base64 before passing the request to `onPayload`. Its Gemini Interactions code uses `mime_type`. The existing real Pi trace test uses a loopback Chat Completions server and a real image attachment. The Bedrock and Gemini tests exercise the SDK request shapes directly, without using those providers' online APIs.
 
 ## Trace performance
 

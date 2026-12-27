@@ -2,16 +2,17 @@
 
 ## Freehand · 058bb35
 
-- Global Pi 1.12.0 on Node 26.13.1 loads Freehand from the local main checkout. A fresh Pi process read all five extension files and Sidechat 3220f74b71c7. The Freehand upgrade left the Hub, existing terminals and settings unchanged. Older processes may still have the previous version.
+- Global Pi 1.12.0 on Node 26.13.1 loads Freehand from the local main checkout. A fresh Pi process read all five extension files during the Freehand upgrade. That upgrade left the Hub, existing terminals and settings unchanged. Older processes may still have the previous version.
 - Start a new Pi or use the built-in `/reload` while idle with an empty editor. Wait for the new session indicator after `/new`. Resend input explicitly rejected during the switch.
 - [Repair contract and incident analysis](docs/repair.md). An edit retained three tool calls without their results. On private copies, removing only the unmatched calls preserved six pending messages across reopen. The original session was left intact.
 - Normal requests stop on invalid working memory. An isolated structural diagnostic lets the model approve a checked removal through Bash. Three diagnostic turns are allowed per run. Preserve ambiguous drafts for local repair. Never replay a command because its result is missing or downgrade during an unresolved repair.
 
-## Sidechat · 3220f74b71c7
+## Sidechat · 769d8ec2796e
 
-- The separately installed Sidechat replaces dbb7b6273540. Alt+/ opens the bottom editor. `/btw` with a question submits immediately. Alt+Enter sends in the background and Alt+C copies Markdown. Verify the “无工具” title before asking a side question.
+- The global entry now points to 769d8ec2796e. Questions and answers use the terminal width with one column of padding per side. Fixed UI text is English. Look for “Sidechat · No tools” in a new Pi process. Save any side drafts and answers before reloading an existing process.
+- Alt+/ opens the bottom editor. `/btw` with a question submits immediately. Alt+Enter sends in the background. PgUp/PgDn scroll and Alt+C copies the full Markdown reply.
 - Each question shares confirmed Freehand evidence, including permitted images and Bash results, with the same physical model. Sidechat has no tools or automatic write-back. Older BTW processes can expose deleted text. Do not restore the old @zenspc package.
-- The Sidechat release passed 101 tests and isolated checks for discovery, skills, Bash evidence and main-session isolation. The separate research checkout contains usage and verification notes under `bridge/theory/sidechat-next/`.
+- Verified 121 repository tests, Pi 1.11.0 and 1.12.0 at nine widths, post-repair compaction, two fresh projects and isolated model requests. Only the Sidechat path changed. The prior version 3220f74b71c7 remains available for rollback. See `../harness-research/bridge/theory/sidechat-wide/README.md`.
 
 ## Evidence and recovery
 

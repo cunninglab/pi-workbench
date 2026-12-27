@@ -100,6 +100,32 @@ plugins execute trusted code. A later plugin can replace the outgoing body,
 override a cache decision or inspect the original journal. Virtual routing
 can see raw rows before Freehand. No public hook can sandbox another plugin.
 
+## Local context view
+
+A trusted extension can emit `she-pi.read-context.v1` on `pi.events` with
+`{ sessionId, accept }`. The active Freehand owner calls `accept` synchronously
+for its session. A missing callback means the view is unavailable. `null` means
+the current draft or session view could not be confirmed.
+
+A confirmed view contains an opaque string `revision` and a detached
+`messages: AgentMessage[]` snapshot. It includes the adopted Freehand draft and
+sealed history from Pi's active branch. It excludes system messages and
+manual Bash executions marked `!!`. A recorded tool call without a sealed
+result has an outcome-unknown placeholder. This covers in-flight calls and
+calls that never recorded a result.
+
+Use Pi's public `convertToLlm` to interpret the snapshot. Before sending it to a
+side model, select the evidence fields. Keep text, images, historical commands,
+and paired results, including errors. Exclude thinking, signatures, and
+internal metadata. Render calls as historical evidence with an unambiguous
+association to their results. The event is for trusted in-process extensions.
+
+Read the view immediately before each use. Compare revisions by equality.
+Ordinary appends and sealed tool results keep the revision. Draft adoption,
+native edits, compaction, tree changes, and reloads change it. Stop sending while the view is
+unavailable. Discard dependent history before using a changed revision.
+An empty new session returns an empty `messages` array with a revision.
+
 ## Work per request
 
 1. Read the draft once if a publication exists and hash its actual bytes.

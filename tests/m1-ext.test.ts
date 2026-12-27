@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import type { ExtensionAPI, ExtensionFactory, SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
-import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
+import { createShePiExtension, shePiReadContextChannel, type ShePiContextView } from "../packages/pi-freehand-ext/src/index.ts";
 
 const {
   createAgentSession,
@@ -678,6 +678,131 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: Exte
   }
   return { cwd, transcriptPath, mock, sm, open, modelRuntime };
 }
+
+test("Freehand context reads expose detached effective messages and revise after history changes", async t => {
+  let events: ExtensionAPI["events"];
+  function read(sessionId: string): ShePiContextView | null | undefined {
+    const answers: (ShePiContextView | null)[] = [];
+    events.emit(shePiReadContextChannel, { sessionId, accept: (view: ShePiContextView | null) => answers.push(view) });
+    assert.ok(answers.length <= 1);
+    return answers[0];
+  }
+  const beforeSeal: (ShePiContextView | null | undefined)[] = [];
+  const { sm, open, transcriptPath, mock } = await draftSession(t, [{ text: "ANSWER" }], [pi => {
+    events = pi.events;
+    pi.on("message_end", ({ message }, ctx) => {
+      if (message.role === "assistant") beforeSeal.push(read(ctx.sessionManager.getSessionId()));
+    });
+  }]);
+  const session = await open(sm);
+  const id = sm.getSessionId();
+  const empty = read(id)!;
+  assert.deepEqual(empty.messages, []);
+  assert.match(empty.revision, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+  assert.equal(read("foreign-session"), undefined);
+  await session.prompt("DROP");
+  const previous = read(id)!;
+  assert.deepEqual(beforeSeal[0], { revision: empty.revision, messages: previous.messages.slice(0, 1) });
+  assert.deepEqual(previous.messages.map(message => message.role), ["user", "assistant"]);
+  assert.match(JSON.stringify(previous.messages), /DROP.*ANSWER/);
+  const count = sm.getEntryCount();
+  const draft = fs.readFileSync(transcriptPath);
+  const response = previous.messages[1];
+  assert.equal(response?.role, "assistant");
+  const textBlock = response.content[0];
+  assert.equal(textBlock?.type, "text");
+  textBlock.text = "CLIENT EDIT";
+  assert.match(JSON.stringify(read(id)?.messages), /ANSWER/);
+  assert.equal(sm.getEntryCount(), count);
+  assert.deepEqual(fs.readFileSync(transcriptPath), draft);
+  assert.equal(mock.captured.length, 1);
+  fs.unlinkSync(transcriptPath);
+  assert.equal(read(id), null);
+  fs.writeFileSync(transcriptPath, "invalid JSON");
+  assert.equal(read(id), null);
+  const longFact = "HEAD " + "事实".repeat(17000) + " TAIL";
+  fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", timestamp: 1, content: [
+    { type: "text", text: longFact },
+    { type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 },
+  ] }]));
+  assert.equal(read(id), null);
+  await session.prompt("ADOPT");
+  const adopted = read(id)!;
+  assert.notEqual(adopted.revision, empty.revision);
+  assert.doesNotMatch(JSON.stringify(adopted), /DROP/);
+  const user = adopted.messages[0];
+  assert.equal(user?.role, "user");
+  assert.deepEqual(user.content, [
+    { type: "text", text: longFact },
+    { type: "image", mimeType: "image/png", data: TINY_PNG_BASE64 },
+  ]);
+  const removed = sm.appendMessage({ role: "user", content: "OMIT NATIVE", timestamp: 1 });
+  const original = read(id)?.messages.at(-1);
+  assert.equal(original?.role, "user");
+  assert.equal(original.content, "OMIT NATIVE");
+  sm.appendContextEdit(removed, { content: "NATIVE REPLACEMENT" });
+  const replaced = read(id)!;
+  assert.notEqual(replaced.revision, adopted.revision);
+  const replacement = replaced.messages.at(-1);
+  assert.equal(replacement?.role, "user");
+  assert.equal(replacement.content, "NATIVE REPLACEMENT");
+  sm.appendContextEdit(removed, null);
+  const answer = sm.getBranch().findLast(e => e.type === "message" && e.message.role === "assistant")!;
+  assert.equal(answer.type, "message");
+  assert.equal(answer.message.role, "assistant");
+  sm.appendMessage({ role: "system", content: "EXCLUDED_SYSTEM", timestamp: 1 });
+  const bash = { role: "bashExecution" as const, timestamp: 1, exitCode: 1, cancelled: false, truncated: false };
+  sm.appendMessage({ ...bash, command: "MANUAL_COMMAND", output: "MANUAL_RESULT" });
+  sm.appendMessage({ ...bash, command: "EXCLUDED_COMMAND", output: "EXCLUDED_RESULT", excludeFromContext: true });
+  sm.appendCustomMessageEntry("sidechat-test", "CUSTOM_FACT", true);
+  sm.appendMessage({ ...answer.message, content: [
+    { type: "thinking", thinking: "HIDDEN_THINKING" },
+    { type: "text", text: "VISIBLE" },
+    { type: "toolCall", id: "bash-1", name: "bash", arguments: { command: "TOOL_COMMAND" } },
+  ] });
+  const inFlight = read(id)!;
+  const unknown = inFlight.messages.at(-1);
+  assert.equal(unknown?.role, "toolResult");
+  assert.equal(unknown.toolCallId, "bash-1");
+  assert.match(JSON.stringify(unknown.content), /no result recorded; outcome unknown/);
+  sm.appendMessage({ role: "toolResult", timestamp: 2, toolName: "bash", toolCallId: "bash-1",
+    isError: true, content: [{ type: "text", text: "TOOL_RESULT" }] });
+  const edited = read(id)!;
+  assert.notEqual(edited.revision, replaced.revision);
+  assert.equal(edited.revision, inFlight.revision);
+  assert.doesNotMatch(JSON.stringify(edited.messages), /OMIT NATIVE|NATIVE REPLACEMENT|EXCLUDED_|outcome unknown/);
+  assert.match(JSON.stringify(edited.messages), /MANUAL_COMMAND.*MANUAL_RESULT.*CUSTOM_FACT.*VISIBLE.*TOOL_COMMAND.*TOOL_RESULT/);
+  const result = edited.messages.at(-1);
+  assert.equal(result?.role, "toolResult");
+  assert.equal(result.toolCallId, "bash-1");
+  assert.equal(result.isError, true);
+  const root = sm.getLeafId()!;
+  session.refreshContext();
+  await session.prompt("NEXT " + "long ".repeat(160));
+  assert.equal(read(id)?.revision, edited.revision);
+  const current = sm.getLeafId()!;
+  sm.branch(root);
+  assert.equal(read(id), null);
+  sm.branch(current);
+  await session.compact();
+  const compacted = read(id)!;
+  assert.notEqual(compacted.revision, edited.revision);
+  assert.equal(compacted.messages[0]?.role, "compactionSummary");
+  await session.navigateTree(root);
+  const branched = read(id)!;
+  assert.notEqual(branched.revision, compacted.revision);
+  assert.deepEqual(branched.messages, edited.messages);
+  await session.reload();
+  const reloaded = read(id)!;
+  assert.notEqual(reloaded.revision, branched.revision);
+  assert.deepEqual(reloaded.messages, branched.messages);
+  sm.appendCustomEntry("she_pi_transcript_override", { messages: [{ role: "system", content: "UNTRUSTED" }] });
+  assert.equal(read(id), null);
+  await session.reload();
+  assert.equal(read(id), null);
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  assert.equal(read(id), undefined);
+});
 
 for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad-signature",
   "bad-text-signature", "bad-call-signature", "assistant-image", "bad-custom", "system"] as const) {

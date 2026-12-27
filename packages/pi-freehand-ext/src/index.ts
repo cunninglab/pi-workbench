@@ -21,6 +21,18 @@ export interface ShePiExtensionOptions {
   readonly ownerKind?: SessionOwnerKind;
 }
 
+export interface ShePiContextView {
+  revision: string;
+  messages: AgentMessage[];
+}
+
+export interface ShePiContextRequest {
+  sessionId: string;
+  accept: (view: ShePiContextView | null) => void;
+}
+
+export const shePiReadContextChannel = "she-pi.read-context.v1";
+
 const overrideType = "she_pi_transcript_override";
 const cursorType = "she_pi_draft_cursor";
 const publishedType = "she_pi_draft_published";
@@ -147,6 +159,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let measurement: { prompt: string; response: string } | undefined;
     let telemetry = new TurnTelemetry();
     let messages: ViewMessage[] = [];
+    let contextBoundary: { sessionId: string; count: number; leaf: string | null; revision: string; overrideId?: string } | undefined;
     const toolOutput = new Map<string, string>();
 
     function reload(ctx: ExtensionContext, reopening = false) {
@@ -167,6 +180,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       measurement = prompt && response?.type === "message" && response.message.role === "assistant"
         ? { prompt, response: identity(response.message) } : undefined;
       const saved = savedDraft(branch);
+      try {
+        contextBoundary = {
+          sessionId: sm.getSessionId(), count: sm.getEntries().length, leaf: branch.at(-1)?.id ?? null, revision: randomUUID(),
+          overrideId: saved?.type === "custom" ? saved.id : undefined,
+        };
+      } catch { contextBoundary = undefined; }
       const projection = sm.buildSessionProjection();
       const raw = projection.messages.filter(visible);
       override = undefined;
@@ -252,6 +271,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         if (edited) {
           const draft = { ...point, messages: edited };
           pi.appendEntry(overrideType, draft);
+          if (contextBoundary) {
+            try {
+              contextBoundary.overrideId = owner?.getLeafId() ?? undefined;
+              contextBoundary.revision = randomUUID();
+            } catch { contextBoundary = undefined; }
+          }
           override = draft;
           invalidOverride = false;
         } else {
@@ -277,6 +302,44 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (!ready || invalidOverride) return true;
       try { return readDraft()?.changed ?? false; } catch { return true; }
     }
+
+    function readContextView(sm: ExtensionContext["sessionManager"]): ShePiContextView | null {
+      const boundary = contextBoundary;
+      if (!ready || invalidOverride || !boundary || boundary.sessionId !== sm.getSessionId()) return null;
+      const journal = sm.getEntries();
+      if (journal.length < boundary.count) return null;
+      let leaf = boundary.leaf;
+      let nativeEdit: string | undefined;
+      const suffix = journal.slice(boundary.count);
+      for (const entry of suffix) {
+        if (entry.parentId !== leaf || entry.type === "compaction" || entry.type === "branch_summary") return null;
+        leaf = entry.id;
+        if (entry.type === "context_edit") nativeEdit = entry.id;
+      }
+      const latestOverride = suffix.findLast(isOverride);
+      if (leaf !== sm.getLeafId() || (latestOverride && latestOverride.id !== boundary.overrideId)) return null;
+
+      // Pi appends messages after notifying message_end handlers. Its
+      // journal projection also applies native context edits.
+      const projection = sm.buildSessionProjection();
+      const draft = override && { ...projectedCut(projection, e => e.id === boundary.overrideId), messages: override.messages };
+      const snapshot = structuredClone(sdkMessages(stitch(projection.messages.filter(visible), draft), undefined, draft)
+        .filter(message => message.role !== "bashExecution" || !message.excludeFromContext));
+      const revision = nativeEdit ? hash(`${boundary.revision}:${nativeEdit}`) : boundary.revision;
+      if (pendingDraft() || (!published && fs.lstatSync(transcriptPath, { throwIfNoEntry: false }))) return null;
+      return { revision, messages: snapshot };
+    }
+
+    pi.events?.on(shePiReadContextChannel, data => {
+      const request = data as Partial<ShePiContextRequest> | undefined;
+      if (!owner || typeof request?.accept !== "function") return;
+      let view: ShePiContextView | null;
+      try {
+        if (request.sessionId !== owner.getSessionId()) return;
+        view = readContextView(owner);
+      } catch { view = null; }
+      request.accept(view);
+    });
 
     pi.on("cache_warming_decision", () => {
       if (owner && pendingDraft()) return { action: "stop" };

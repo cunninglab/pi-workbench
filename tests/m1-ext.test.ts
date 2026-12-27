@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI, SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionFactory, SessionManager as PiSessionManager } from "@earendil-works/pi-coding-agent";
 import { resolvePiCodingAgentDist } from "../packages/hub/src/spawner.ts";
 import { capture, stitch, TurnTelemetry } from "../packages/pi-freehand-ext/src/transcript.ts";
 import { createShePiExtension } from "../packages/pi-freehand-ext/src/index.ts";
@@ -654,7 +654,7 @@ for (const mode of ["manual", "overflow", "unpaired", "missing-anchor"] as const
   });
 }
 
-async function draftSession(t: TestContext, turns: ScriptedTurn[]) {
+async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: ExtensionFactory[] = []) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-draft-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const transcriptPath = path.join(cwd, "transcript.json");
@@ -668,7 +668,7 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[]) {
   const sm: PiSessionManager = SessionManager.create(cwd, cwd);
   async function open(manager: PiSessionManager) {
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-      extensionFactories: [createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+      extensionFactories: [...plugins, createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
       model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
@@ -1436,4 +1436,41 @@ test("Bedrock ConverseStream retains only the Bash tool specification", async t 
   const payload = { toolConfig: { tools: [bash, { toolSpec: { name: "read" } }] } };
   const wire = await session.extensionRunner.emitBeforeProviderRequest(payload);
   assert.deepEqual(wire.toolConfig.tools, [bash]);
+});
+
+test("A read-only compaction event cannot make Pi summarize deleted raw text", async t => {
+  let frozen = false;
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }], [pi => {
+    pi.on("session_before_compact", event => { Object.freeze(event.preparation); frozen = true; });
+  }]);
+  const session = await open(sm);
+  await session.prompt("REMOVED ".repeat(100));
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"KEPT","timestamp":1}]');
+  await session.prompt("ADOPT");
+  await session.prompt("MORE ".repeat(300));
+  const before = mock.captured.length;
+  const result = await session.compact().catch((err: Error) => err);
+  assert.ok(frozen, String(result));
+  assert.equal(mock.captured.length, before);
+  assert.match(result.message, /cancelled/i);
+});
+
+test("An identical new message after native omissions cannot stand in for a journal cut", async t => {
+  const { mock, sm, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }]);
+  const session = await open(sm);
+  await session.prompt("OLD");
+  fs.writeFileSync(transcriptPath, '[{"role":"user","content":"KEPT","timestamp":1}]');
+  await session.prompt("REPEATED");
+  const users = sm.getBranch().filter(e => e.type === "message" && e.message.role === "user");
+  const last = users.at(-1)!;
+  assert.ok(last.type === "message");
+  for (const row of sm.getBranch()) {
+    if (row.type === "message" && row.message.role !== "system") sm.appendContextEdit(row.id, null);
+  }
+  sm.appendMessage({ role: "user", content: "NEW_A", timestamp: 1 });
+  sm.appendMessage({ role: "user", content: "NEW_B", timestamp: 2 });
+  sm.appendMessage(last.message);
+  session.refreshContext();
+  await session.prompt("NEXT");
+  assert.match(JSON.stringify(mock.captured.at(-1)!.body.messages), /KEPT.*NEW_A.*NEW_B.*REPEATED.*NEXT/);
 });

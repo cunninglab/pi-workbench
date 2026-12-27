@@ -64,6 +64,13 @@ without an extension upgrade. Downgrades are outside the matrix.
 
 ## Evidence and scope
 
+The archived candidate at `573c9ed` passed 76 of 76 scenarios on Node
+26.13.1 and captured 240 request bodies. There were 29 scenarios for each
+same-version SDK and 18 for 1.11.0 → 1.12.0. The host's local audit artifacts
+are under `../harness-research/.audit/freehand26/recovery/matrix-573c9ed/`.
+The baseline's failing double-interruption run is under `native-cut/` in
+the same recovery directory.
+
 Each scenario retains the raw request bodies, child logs, cut marker, Bash
 effect when present, and pre- and post-recovery journal and transcript copies.
 The `native-split` case first kills Pi after a truncated call produces a

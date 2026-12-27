@@ -184,12 +184,8 @@ export async function startBridge(options: BridgeOptions): Promise<{
   function close(): Promise<void> {
     closing ??= new Promise<void>((resolve, reject) => {
       for (const client of clients) client.destroy();
+      // Node removes its socket when closing the listener.
       server.close((error) => {
-        try {
-          fs.unlinkSync(socketPath);
-        } catch {
-          // Socket may already be unlinked by libuv or startup failure.
-        }
         if (error) reject(error);
         else resolve();
       });

@@ -52,6 +52,86 @@ The baseline profile on Pi 1.12.0 and Node 26.13.1 recorded about 87 ms attribut
 
 Reading the draft only when filesystem metadata changes can lose valid edits. On this host, a same-size rewrite preserved device, inode, mode, size, mtimeNs and ctimeNs in 9,964 of 10,000 trials. An ext4 run reproduced it in 9,550 of 10,000 trials. Both runs produced a collision on trial one. The test repeatedly opens and rewrites ordinary files. It forces no timestamp and needs no concurrent writer. Exercise the same proposed shortcut on another filesystem by passing its temporary directory to `bench-stat.mjs`. A local run with zero observed collisions cannot guarantee metadata uniqueness.
 
+## Final runtime d431f63 on Pi 1.12.0
+
+The measured archive matches the candidate source digests and uses the
+same baseline and filesystem as the previous two full comparisons. All
+115 processes passed. The loopback server received 2,460 requests.
+The normalized extension payloads matched. The one-minute load average
+ranged from 1.96 to 4.16 on six available CPUs. Each row has five
+independent starts and 55 correlated warm turns per variant. The nearest
+rank p99 is the single slowest warm turn. Numbers are in milliseconds.
+
+| Workload | Warm p50 native / baseline / candidate | Baseline p95 / p99 | Candidate p95 / p99 | CPU p50 baseline / candidate |
+| --- | --- | --- | --- | --- |
+| short | 5.02 / 6.18 / 5.48 | 21.09 / 22.50 | 15.66 / 28.56 | 12.78 / 13.15 |
+| long | 15.75 / 17.53 / 16.27 | 44.83 / 47.75 | 40.15 / 42.52 | 28.87 / 28.70 |
+| large | 15.74 / 26.34 / 24.23 | 32.02 / 38.48 | 43.68 / 56.98 | 26.72 / 28.28 |
+| tools | 38.94 / 49.97 / 48.42 | 67.13 / 75.90 | 71.03 / 81.03 | 50.49 / 50.76 |
+| tool-output | 58.12 / 75.36 / 86.27 | 114.30 / 137.82 | 122.80 / 132.09 | 69.28 / 77.53 |
+| image | 43.57 / 43.89 / 49.85 | 79.47 / 83.01 | 71.36 / 93.72 | 67.93 / 75.41 |
+| edits | — / 5.28 / 4.96 | 16.86 / 21.15 | 20.22 / 20.73 | 13.69 / 12.10 |
+| trace | 4.38 / 5.74 / 5.57 | 17.27 / 22.93 | 20.26 / 25.46 | 13.89 / 13.25 |
+
+For the short workload, median cold time to first request was 951 / 1,061 /
+1,069 ms. Median idle reload was 1.25 / 1.92 / 1.85 ms. Final payloads were
+3,928 / 5,244 / 5,244 bytes. The [token sample](freehand.md#rollback-and-evidence)
+measures the difference in text, excluding schemas.
+
+For the 1 MiB workload the warm range was 20.64–38.48 ms before and
+19.21–56.98 ms after. Peak RSS medians were 218 / 290 / 291 MiB. The median
+of each process's p99 event-loop delay was 14.68 / 22.45 / 27.33 ms. Median
+observed GC time per process was 20.03 / 18.02 / 21.34 ms. Both extensions
+did about 1.13 MB of logical reads and 2.20 MB of logical writes per warm
+turn. Native Pi read about 1 KiB and wrote 1.06 MB. Median read/write
+syscall counts were 4/3, 8/6 and 5/6 respectively. The extension still
+publishes a complete working view for every request.
+
+Separate CPU profiles passed nine processes and 216 requests. Sampled
+time with Freehand on the stack fell from 108.98 to 71.84 ms for 1 MiB,
+73.45 to 52.16 ms for the 512-pair history and 218.83 to 159.38 ms for
+large tool output. Hashing on the 1 MiB fixture fell from 34.23 ms of
+hash updates to 20.97 ms of one-shot hashes. Publication still accounted
+for 19.58 ms in the function itself and 17.15 ms writing the buffer.
+These samples come from a single profile per variant and scenario.
+They cannot explain all the wall-clock differences.
+
+The growth run completed 220 turns per variant, 660 requests total. The
+median at turns 11–40 was 3.72 / 3.75 / 3.93 ms, rising to 5.71 / 9.00 /
+8.77 ms in the last 30 turns. Peak RSS was 212 / 275 / 270 MiB. Median
+heap in the last 30 turns was 75.23 / 93.17 / 92.87 MiB. Total observed
+GC time was 64.26 / 77.65 / 66.44 ms. Each turn added history, so this
+does not establish steady-state retention.
+
+The audit directory `../harness-research/.audit/freehand26/bench/` holds
+`d431f63-measured/`, `d431f63-profile/` and `d431f63-growth/`. To match
+the filesystem, pass a private ext4 directory as `--scratch`. For profiles
+use `--scenarios large,long,tool-output --turns 12 --runs 1 --profiles`.
+For growth use `--scenarios short --turns 220 --runs 1`.
+
+### Alternating retests on the same revision
+
+The main run showed higher 1 MiB tail latency and slower median large
+tool output and image turns. Two additional comparisons used the same
+inputs with `--variants baseline,candidate --runs 8 --turns 12 --bodies`.
+Each row has 88 warm turns per revision. The large and tool-output repeat
+passed 32 processes and 960 requests at load 1.77–2.50.
+
+| Workload | Baseline p50 / p95 / p99 ms | Candidate p50 / p95 / p99 ms | Baseline / candidate CPU p50 ms |
+| --- | --- | --- | --- |
+| large | 24.96 / 42.24 / 47.76 | 22.77 / 31.19 / 44.95 | 28.20 / 24.18 |
+| tool-output | 78.02 / 108.64 / 137.42 | 79.01 / 119.64 / 135.15 | 69.87 / 70.80 |
+| image | 48.13 / 74.06 / 79.42 | 51.57 / 72.49 / 86.67 | 72.52 / 73.89 |
+
+The image repeat passed 16 processes and 192 requests at load 2.12–2.36.
+See `d431f63-repeat/` and `d431f63-images/` under the same benchmark root.
+The final runtime had a lower 1 MiB median in both comparisons. The
+higher 1 MiB p99 did not repeat. Large tool output and image medians
+increased in both. The tool-output p95 also increased both times.
+The image workload exercises a 1×1 PNG and includes Pi's conversion.
+The runs do not isolate the cause of these regressions. Keep them as
+open performance risks. Avoid extrapolating to a remote model.
+
 ## Intermediate results on Pi 1.12.0
 
 The alternating comparison used Node 26.13.1 on a Debian 13 ext4 host with six available AMD EPYC-Rome CPUs. The baseline `9bbd62f` and deployed revision `8481c46` have identical `packages/` contents. This run used the intermediate revision `573c9ed`. Each row represents five fresh processes per applicable variant and eleven measured warm turns per process. All 115 processes and all 2,460 expected provider requests passed between 02:11:55 and 02:15:08 UTC on 2026-12-27. The trace scenario also verified that every request produced a record with an intact response and blob references.

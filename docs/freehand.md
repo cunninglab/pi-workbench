@@ -1,4 +1,4 @@
-# Freehand acceptance contract · 2026-12-26
+# Freehand acceptance contract · 2026-12-28
 
 The [repair contract](repair.md) supersedes the earlier blanket stop on malformed
 disk drafts. It keeps normal transport blocked and permits an isolated structural
@@ -32,6 +32,47 @@ service. A smaller implementation that loses any of these properties fails.
   under equivalent behavior. Measure full requests and individual costs.
   Do not trust mtime, the length of a conversation or a wall clock as proof
   of identical content. Include traces on and off, and slow observers.
+
+## Model-visible usage
+
+Freehand starts a new run at each Pi `session_start`, including reload and
+reopen. It counts successful assistant replies, including repair replies.
+Errors and aborts do not advance the counter. Editing the draft cannot change
+these totals. Existing lines stay frozen for prompt caching.
+
+`last request input` describes the previous successful reply in this run.
+It excludes pending edits and new messages. The first request shows
+`unavailable`. A missing or inconsistent receipt changes the next reading to
+`unknown`, even after a measured reply.
+
+`run in/out/hit` sums complete Pi usage records. Input includes uncached
+tokens, cache reads, and cache writes. Hits are the read subset. For 30
+uncached tokens, 100 reads, 20 writes, and 5 output tokens, the line shows
+`150/5/100`. Reasoning and long-retention writes already count in their
+parent fields.
+
+Pi can fill missing fields with zero. Freehand checks for nonnegative integer
+counts, positive combined input, and a matching total. For Chat Completions
+it also checks the reported prompt and completion counts before Pi fills
+gaps. This distinguishes a fully cached prompt from a missing prompt count
+and accepts an explicit zero output. The meter matches counts by response
+ID so a concurrent cache refresh cannot replace the main reading. It keeps
+only IDs and counts for the current turn. If streams omit or reuse IDs,
+Freehand cannot reliably distinguish overlapping receipts.
+
+Without a raw Chat Completions receipt, Freehand requires positive output.
+This can omit genuine zero-output replies. Other omissions can go undetected
+if Pi supplies consistent counts. These checks affect only the meter.
+Pi retains its own compaction estimates.
+
+Cost has separate coverage. A provider-reported total can establish a
+zero charge even without token counts. A positive catalog estimate requires
+complete usage and marks the sum `est`. A zero catalog total alone cannot
+establish a free request. The meter cannot verify the provider's bill.
+
+After a reply, each sum shows `unknown` until it has a usable sample.
+`partial` marks a subtotal that omits one or more replies. Later receipts
+update that subtotal and leave the gap visible until the next run.
 
 ## Upgrade procedure
 
@@ -182,10 +223,8 @@ An empty new session returns an empty `messages` array with a revision.
   quadratic total bytes. No fsync or machine-power-loss guarantee is implied.
 * Index existing telemetry by timestamp, then check full identity before
   reuse. This avoids hashing untouched imported history. A WeakMap keyed
-  by Pi objects would miss after each structured clone. Turn lines are
-  scoped to the current run, including its elapsed time and observed costs.
-  The authoritative ledger remains Pi's journal. The extension does not
-  know the remote cache hit rate or billing.
+  by Pi objects would miss after each structured clone. [Turn lines](#model-visible-usage)
+  cover the current run. Pi keeps the original receipts in its journal.
 * Recorder and Bridge failure isolation need separate behavior. A slow
   reader reconnects for a snapshot. A partial recorder write disables
   appends until reopen. Traces never drive recovery. File recovery and

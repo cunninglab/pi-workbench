@@ -15,7 +15,7 @@ Open a new Pi terminal. Press **Alt+/** to check for **Sidechat · No tools**. F
 To run the same release on several computers, use this pinned command on each one.
 
 ```sh
-pi install git:github.com/cunninglab/pi-workbench@v0.1.0
+pi install git:github.com/cunninglab/pi-workbench@v0.1.1
 ```
 
 Use `pi list` to check the selected source. See [updates and rollback](docs/releases.md#update-or-roll-back-the-terminal) before switching versions.

@@ -207,7 +207,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       // request, not to a later attempt that might have failed.
       const measured = branch.findLastIndex(e => e.type === "context_edit" || e.type === "compaction" || e.type === "branch_summary" ||
         (e.type === "message" && (e.message.role === "system" || (e.message.role === "assistant" &&
-          e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && e.message.usage.totalTokens > 0))));
+          e.message.stopReason !== "error" && e.message.stopReason !== "aborted" && (e.message.usage?.totalTokens ?? 0) > 0))));
       const response = branch[measured];
       const request = measured < 0 ? undefined : branch.slice(0, measured).findLast(publicationEntry);
       const prompt = request?.type === "custom" ? (request.data as Publication).prompt : undefined;
@@ -611,6 +611,7 @@ ${instruction}`;
         return { messages: [] };
       }
       if (!owner) return;
+      telemetry.startTurn();
       try {
         if (!ready) throw new Error("Unresolved draft publication");
         const disk = readDraft();
@@ -683,6 +684,9 @@ ${instruction}`;
     pi.on("after_provider_response", ({ status, headers }) => {
       if (owner) trace?.response(status, headers);
     });
+    pi.on("provider_stream_event", ({ api, data }) => {
+      if (owner && api === "openai-completions") telemetry.observeChatChunk(data);
+    });
 
     pi.on("message_update", ({ message, assistantMessageEvent: event }) => {
       if (event.type === "text_delta" || event.type === "thinking_delta") {
@@ -699,10 +703,10 @@ ${instruction}`;
       if (message.role === "assistant") {
         trace?.finish(message);
         if (message.errorMessage === undefined && message.stopReason !== "error" && message.stopReason !== "aborted") {
-          if (message.usage.totalTokens > 0) {
+          if ((message.usage?.totalTokens ?? 0) > 0) {
             measurement = !repairing && published?.prompt ? { prompt: published.prompt, response: identity(message) } : undefined;
           }
-          telemetry.record(message.usage);
+          telemetry.record(message.usage, message.responseId);
         }
       }
       messages.push(message);

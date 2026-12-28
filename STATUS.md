@@ -1,8 +1,14 @@
-# Pi Workbench · native Pi package · 2026-12-27
+# Pi Workbench · Freehand usage · 2026-12-28
+
+## Freehand metering in v0.1.1
+
+- The [model-visible meter](docs/freehand.md#model-visible-usage) counts successful replies since start or reload. Input includes cache reads and writes. Hits are a subset of input.
+- Missing usage and missing prices have separate indicators. `unknown` means no usable reading. `partial` marks a subtotal with gaps. `est` marks a cost that includes a catalog estimate.
+- The terminal upgrade leaves the separate Hub service, Pi journal, and compaction policy unchanged.
 
 ## Terminal release
 
-- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.0` to select the same release across machines. Use `pi list` to check the active source.
+- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.1` to select the same release across machines. Use `pi list` to check the active source.
 - The [root manifest](package.json) selects only Freehand and Sidechat. [Upgrade and roll back](docs/releases.md) the pair together. Use `pi config` to disable Sidechat. Personal settings stay outside this repository.
 - [Migrate earlier installs](docs/releases.md#move-from-local-packages) before loading the Git package. Never select both the old local paths and the Git package. Keep the previous read-only artifacts for rollback.
 - The optional `she-pi-hub.service` stays on loopback with its own local release, Web client and Freehand factory. Terminal updates do not switch the service or its SDK. See the [ownership decision](docs/adr/0001-pi-workbench.md).
@@ -10,7 +16,7 @@
 ## Verification
 
 - Run `npm run check:pi` with each [supported SDK](docs/freehand.md#upgrade-procedure). The package test adds an unrelated extension and checks that Pi loads exactly the two declared entries. The [CLI checks](scripts/check-tui.py) use a synthetic loopback provider.
-- On a fresh install confirm the main model receives only Bash. Sidechat must have no tools. The [recovery matrix](docs/recovery.md) covers runtime, journal and SDK changes. This release changes discovery only.
+- On a fresh install confirm the main model receives only Bash. Sidechat must have no tools. The [recovery matrix](docs/recovery.md) covers runtime, journal and SDK changes.
 
 ## Operating limits
 

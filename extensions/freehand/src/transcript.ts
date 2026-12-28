@@ -189,21 +189,63 @@ export class TurnTelemetry {
   private readonly started = Date.now();
   private turns = 0;
   private lastInput?: number;
-  private input = 0;
-  private output = 0;
-  private cache = 0;
+  private tokenSamples = 0;
+  private input = 0n;
+  private output = 0n;
+  private hits = 0n;
+  private costSamples = 0;
   private cost = 0;
+  private estimated = false;
+  private reported = new Map<string | undefined, { input: number; output: number } | "incomplete">();
   // Most rows on resume have never been decorated in this run. Timestamp
   // is only an index. Check full identity even for simultaneous messages.
   private lines = new Map<number, Map<string, string>>();
 
-  record(usage: Usage) {
+  startTurn() {
+    this.reported.clear();
+  }
+
+  observeChatChunk(chunk: unknown) {
+    if (!record(chunk)) return;
+    const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
+    const usage = chunk.usage ?? (record(choice) ? choice.usage : undefined);
+    if (!record(usage)) return;
+    const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage;
+    const id = typeof chunk.id === "string" ? chunk.id : undefined;
+    this.reported.set(id, typeof input === "number" && typeof output === "number" &&
+      (total === undefined || total === input + output) ? { input, output } : "incomplete");
+  }
+
+  record(usage?: Usage | null, responseId?: string) {
     this.turns++;
-    this.lastInput = usage.input + usage.cacheRead + usage.cacheWrite;
-    this.input += usage.input;
-    this.output += usage.output;
-    this.cache += usage.cacheRead;
-    this.cost += usage.cost.total;
+    this.lastInput = undefined;
+    const reported = this.reported.get(responseId) ?? this.reported.get(undefined);
+    this.reported.clear();
+    if (!usage) return;
+
+    const { input, output, cacheRead, cacheWrite, totalTokens, cost } = usage;
+    const inputTokens = [input, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)
+      ? input + cacheRead + cacheWrite : 0;
+    const consistent = reported === undefined ? output > 0 :
+      reported !== "incomplete" && reported.input === inputTokens && reported.output === output;
+    const measured = consistent && inputTokens > 0 && Number.isSafeInteger(output) && output >= 0 &&
+      Number.isSafeInteger(totalTokens) && totalTokens === inputTokens + output;
+    if (measured) {
+      this.lastInput = inputTokens;
+      this.tokenSamples++;
+      this.input += BigInt(inputTokens);
+      this.output += BigInt(output);
+      this.hits += BigInt(cacheRead);
+    }
+
+    const total = cost?.total;
+    const fromProvider = cost?.totalFromProvider === true;
+    if (typeof total === "number" && Number.isFinite(total) &&
+        (fromProvider ? total >= 0 : measured && total > 0)) {
+      this.costSamples++;
+      this.cost += total;
+      this.estimated ||= !fromProvider;
+    }
   }
 
   // Decorate provider copies only. Replay earlier lines verbatim for prompt caching.
@@ -215,11 +257,20 @@ export class TurnTelemetry {
       this.lines.set(last.timestamp, lines);
       const key = lastKey = identity(last);
       if (!lines.has(key)) {
-        const previousInput = this.lastInput === undefined ? "unavailable" : `${this.lastInput} tok`;
+        const previousInput = this.lastInput === undefined ? (this.turns ? "unknown" : "unavailable") : `${this.lastInput} tok`;
         const window = contextWindow ? `${contextWindow} tok` : "unavailable";
+        const tokens = this.turns && !this.tokenSamples ? "unknown" :
+          `${this.tokenSamples < this.turns ? "partial " : ""}${this.input}/${this.output}/${this.hits}`;
+        let cost = "unknown";
+        if (this.costSamples && Number.isFinite(this.cost)) {
+          const partial = this.costSamples < this.turns ? "partial " : "";
+          const estimated = this.estimated ? "est " : "";
+          const amount = this.cost.toFixed(4);
+          cost = partial + estimated + (this.cost > 0 && amount === "0.0000" ? "<$0.0001" : `$${amount}`);
+        }
         const elapsed = Math.floor((Date.now() - this.started) / 1000);
         lines.set(key, `[turn ${this.turns + 1} | last request input ${previousInput} | current model window ${window}` +
-          ` | total in/out/cache ${this.input}/${this.output}/${this.cache} $${this.cost.toFixed(4)} | elapsed ${elapsed}s]`);
+          ` | run in/out/hit ${tokens} | cost ${cost} | elapsed ${elapsed}s]`);
       }
     }
     return messages.map((m): AgentMessage => {
@@ -352,5 +403,5 @@ Tool: bash.
 
 Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
 
-The framework appends a line with the turn number, the last successful request's reported input tokens, the current model window, cumulative usage and cost, and elapsed time. Last request input excludes changes and new content for the upcoming request. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
+Turn lines count successful replies since start or reload. Last request input refers to the previous successful request and excludes pending edits and new content. Input includes cache reads (hits) and writes. Partial totals omit missing values. Cost marked est includes a catalog estimate. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
 }

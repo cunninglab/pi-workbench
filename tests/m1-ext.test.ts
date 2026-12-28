@@ -28,6 +28,7 @@ interface ScriptedTurn {
   reject?: boolean;
   overflow?: boolean;
   promptTokens?: number;
+  usage?: Record<string, unknown> | null;
 }
 
 async function startMockOpenAIServer(turns: ScriptedTurn[]) {
@@ -63,7 +64,7 @@ async function startMockOpenAIServer(turns: ScriptedTurn[]) {
         model: "mock-local",
         choices: [{ index: 0, delta, finish_reason }],
       };
-      if (usage) payload.usage = usage;
+      if (usage && plan.usage !== null) payload.usage = plan.usage ?? usage;
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
 
@@ -217,7 +218,109 @@ test("telemetry includes cache reads and writes in the last request and keeps ea
   assert.deepEqual(earlier, before);
   assert.ok(current?.role === "user" && typeof current.content === "string");
   assert.match(current.content, /last request input 150 tok \| current model window 64000 tok/);
-  assert.match(current.content, /total in\/out\/cache 30\/5\/100/);
+  assert.match(current.content, /run in\/out\/hit 150\/5\/100 \| cost unknown/);
+});
+
+test("telemetry reports missing tool usage, keeps the gap after recovery and resets on reload", async t => {
+  const toolCall = { id: "no-usage", name: "bash", arguments: { command: "printf result" } };
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [
+    { toolCall, usage: null },
+    { usage: { prompt_tokens: 150, completion_tokens: 5, total_tokens: 155,
+      prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 20 } } },
+    {}, {},
+  ]);
+  const session = await open(sm);
+  await session.prompt("start");
+  const messages = (n: number) => mock.captured[n]!.body.messages;
+  const line = (n: number) => JSON.stringify(messages(n).at(-1).content);
+  assert.match(line(1), /turn 2 .*last request input unknown .*run in\/out\/hit unknown \| cost unknown/);
+  await session.prompt("continue");
+  assert.match(line(2), /turn 3 .*last request input 150 tok .*run in\/out\/hit partial 150\/5\/100 \| cost unknown/);
+  assert.deepEqual(messages(2).slice(0, messages(1).length), messages(1));
+  assert.doesNotMatch(fs.readFileSync(transcriptPath, "utf8"), /last request input/);
+  await session.reload();
+  await session.prompt("reloaded");
+  assert.match(line(3), /turn 1 .*last request input unavailable .*run in\/out\/hit 0\/0\/0/);
+  assert.doesNotMatch(line(3), /partial/);
+});
+
+test("telemetry never substitutes an earlier request for incomplete usage", async t => {
+  const { sm, open, mock } = await draftSession(t, [
+    {}, { usage: { completion_tokens: 3 } }, { usage: { prompt_tokens: 42 } }, { promptTokens: 60 }, {},
+  ]);
+  const session = await open(sm);
+  for (const prompt of ["start", "missing input", "missing output", "recover", "check"]) await session.prompt(prompt);
+  const line = (n: number) => JSON.stringify(mock.captured[n]!.body.messages.at(-1).content);
+  assert.match(line(1), /last request input 100 tok .*run in\/out\/hit 100\/10\/0/);
+  for (const n of [2, 3]) {
+    assert.match(line(n), /last request input unknown .*run in\/out\/hit partial 100\/10\/0 \| cost unknown/);
+  }
+  assert.match(line(4), /last request input 60 tok .*run in\/out\/hit partial 160\/20\/0/);
+});
+
+test("telemetry distinguishes complete cache hits from omitted prompt counts before Pi normalizes usage", async t => {
+  const cached = { completion_tokens: 5, prompt_tokens_details: { cached_tokens: 100 } };
+  const { sm, open, mock } = await draftSession(t, [
+    { usage: cached },
+    { usage: { ...cached, prompt_tokens: 100, total_tokens: 105 } },
+    { usage: { ...cached, prompt_tokens: 100, total_tokens: 999 } },
+    { usage: { prompt_tokens: 40, completion_tokens: 0, total_tokens: 40 } }, {},
+  ]);
+  const session = await open(sm);
+  for (const prompt of ["missing", "all hits", "inconsistent", "explicit zero", "check"]) await session.prompt(prompt);
+  const line = (n: number) => JSON.stringify(mock.captured[n]!.body.messages.at(-1).content);
+  assert.match(line(1), /last request input unknown .*run in\/out\/hit unknown/);
+  assert.match(line(2), /last request input 100 tok .*run in\/out\/hit partial 100\/5\/100/);
+  assert.match(line(3), /last request input unknown .*run in\/out\/hit partial 100\/5\/100/);
+  assert.match(line(4), /last request input 40 tok .*run in\/out\/hit partial 140\/5\/100/);
+});
+
+test("telemetry matches the main response even when a cache refresh reports usage last", async t => {
+  const { sm, open, mock } = await draftSession(t, [{}, {}], [pi => {
+    pi.on("message_end", async ({ message }) => {
+      if (message.role !== "assistant") return;
+      await session.extensionRunner.emit({
+        type: "provider_stream_event", provider: message.provider, api: message.api, model: message.model,
+        data: { id: "refresh", usage: { prompt_tokens: 100, completion_tokens: 1 } },
+      });
+    });
+  }]);
+  const session = await open(sm);
+  await session.prompt("start");
+  await session.prompt("check");
+  assert.match(JSON.stringify(mock.captured[1]!.body.messages.at(-1).content),
+    /last request input 100 tok .*run in\/out\/hit 100\/10\/0/);
+});
+
+test("telemetry tracks billed and estimated cost independently of token coverage", () => {
+  const telemetry = new TurnTelemetry();
+  const usage = { input: 0, cacheRead: 10, cacheWrite: 0, output: 2, totalTokens: 12 };
+  const cost = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0 };
+  function line(timestamp: number) {
+    const [row] = telemetry.render([{ role: "user", content: "check", timestamp }]);
+    assert.ok(row?.role === "user" && typeof row.content === "string");
+    return row.content;
+  }
+  telemetry.record({ ...usage, cost: { ...cost, totalFromProvider: true } });
+  assert.match(line(1), /run in\/out\/hit 10\/2\/10 \| cost \$0\.0000 /);
+  telemetry.record({ ...usage, totalTokens: 13, cost: { ...cost, totalFromProvider: true, total: 0.25 } });
+  assert.match(line(2), /run in\/out\/hit partial 10\/2\/10 \| cost \$0\.2500 /);
+  telemetry.record({ ...usage, cost: { ...cost, output: 0.125, total: 0.125 } });
+  assert.match(line(3), /cost est \$0\.3750 /);
+  telemetry.record({ ...usage, cost });
+  assert.match(line(4), /run in\/out\/hit partial 30\/6\/30 \| cost partial est \$0\.3750 /);
+});
+
+test("telemetry excludes malformed counters and prices without rounding a small charge to zero", () => {
+  const telemetry = new TurnTelemetry();
+  const cost = { input: 0.000001, cacheRead: 0, cacheWrite: 0, output: 0, total: 0.000001 };
+  const usage = { input: 1, cacheRead: 0, cacheWrite: 0, output: 1, totalTokens: 2, cost };
+  telemetry.record({ ...usage, cacheWrite: -1, input: 2 });
+  telemetry.record({ ...usage, cost: { ...cost, total: NaN, totalFromProvider: true } });
+  telemetry.record(usage);
+  const [row] = telemetry.render([{ role: "user", content: "check", timestamp: 1 }]);
+  assert.ok(row?.role === "user" && typeof row.content === "string");
+  assert.match(row.content, /run in\/out\/hit partial 2\/2\/0 \| cost partial est <\$0\.0001 /);
 });
 
 test("M1.2 editable context, prompt-cache preservation, image_file loading and reopen persistence", async (t) => {
@@ -299,7 +402,7 @@ console.log("EDIT_DONE");
 
   assert.match(JSON.stringify(reqs[0].messages.at(-1).content), /last request input unavailable/);
   assert.match(reqs[1].messages.at(-1).content,
-    /\[turn 2 \| last request input 100 tok \| current model window 128000 tok \| total in\/out\/cache 100\/20\/0/);
+    /\[turn 2 \| last request input 100 tok \| current model window 128000 tok \| run in\/out\/hit 100\/20\/0/);
   assert.doesNotMatch(JSON.stringify(reqs[1].messages), /context ~| tok \/ \d+%/);
   // Cache safety when unedited: req 0 prefix identical in req 1, req 1 prefix identical in req 2
   assert.equal(
@@ -519,6 +622,9 @@ test("M5 edited context survives threshold compaction, HTTP 400, retry and reope
   assert.equal(sm.getBranch().filter((e: { customType?: string }) => e.customType === "she_pi_transcript_override").length, 2);
   await session.prompt("RETRY");
   assert.match(users(8), /NEW_EDIT.*RETRY/);
+  for (const index of [7, 8]) {
+    assert.match(JSON.stringify(mock.captured[index]!.body.messages.at(-1).content), /turn 8 .*run in\/out\/hit 118600\/90\/0/);
+  }
   assert.doesNotMatch(users(8), /EDITED|ORIGINAL|rejected|restored/);
   session.dispose();
   const reopened = await start(SessionManager.open(sm.getSessionFile()!, cwd));
@@ -865,7 +971,7 @@ for (const mode of ["metadata", "mixed", "corrupt", "unpaired", "bad-text", "bad
       assert.equal(overrides.length, mode === "mixed" ? 1 : 0);
       assert.doesNotMatch(JSON.stringify(overrides), /"usage":/);
       if (mode === "metadata") assert.equal(JSON.parse(fs.readFileSync(transcriptPath, "utf8"))[1].usage.totalTokens, 110);
-      assert.match(wire(2), /RESULT.*last request input 100 tok.*total in\/out\/cache 200\/30\/0/);
+      assert.match(wire(2), /RESULT.*last request input 100 tok.*run in\/out\/hit 200\/30\/0/);
       await session.prompt("continue");
       for (const index of [2, 3]) {
         assert.match(wire(index), mode === "mixed" ? /NEW_PREFIX/ : /OLD_PREFIX/);
@@ -1764,7 +1870,10 @@ test("Freehand repair gives the model a turn after cutting three results and res
   const wire = (i: number) => JSON.stringify(mock.captured[i]?.body.messages);
   assert.match(wire(1), /FIRST_RESULT.*SECOND_RESULT.*THIRD_RESULT/);
   assert.equal(mock.captured.length, 5, "expected repair, continued work and a second successful edit");
-  assert.match(repairWire(mock.captured[2]!.body), /index 0.*3 missing/i);
+  const diagnostic = repairWire(mock.captured[2]!.body);
+  assert.match(diagnostic, /index 0.*3 missing/i);
+  assert.doesNotMatch(diagnostic, /last request input/);
+  assert.match(wire(4), /turn 5 .*run in\/out\/hit 400\/80\/0/);
   assert.doesNotMatch(wire(2), /CONTINUE|EDIT_DONE|FIRST_RESULT/);
   assert.match(wire(3), /CONTINUE.*EDIT_DONE/);
   assert.match(wire(4), /FINAL_MEMORY.*EDIT_DONE/);

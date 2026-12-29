@@ -13,6 +13,7 @@ import { createShePiExtension, shePiReadContextChannel, type ShePiContextView } 
 
 const {
   createAgentSession,
+  createBashTool,
   DefaultResourceLoader,
   SessionManager,
   SettingsManager,
@@ -770,17 +771,99 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: Exte
     compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
   const agentDir = path.join(cwd, "agent");
   const sm: PiSessionManager = SessionManager.create(cwd, cwd);
-  async function open(manager: PiSessionManager) {
+  async function open(manager: PiSessionManager, options: { after?: ExtensionFactory; tools?: string[] } = {}) {
+    const freehand = createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false });
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
-      extensionFactories: [...plugins, createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false })] });
+      extensionFactories: [...plugins, freehand, ...(options.after ? [options.after] : [])] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime,
-      model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: ["bash"] });
+      model: makeMockModel(mock.url), resourceLoader, sessionManager: manager, tools: options.tools ?? ["bash"] });
     t.after(() => session.dispose());
     await session.bindExtensions({});
     return session;
   }
   return { cwd, transcriptPath, mock, sm, open, modelRuntime };
+}
+
+for (const order of ["before", "after"] as const) {
+  test(`M1 Bash delegation survives a tool guide loaded ${order} Freehand`, async t => {
+    const guide: ExtensionFactory = pi => {
+      pi.on("before_agent_start", ({ systemPromptOptions: { sections } }) => {
+        sections["workflow-guide"] = "Use worker_dispatch for subagents. Require two independent reviews.";
+        sections["policy"] = "LOCAL_ONLY";
+      });
+    };
+    const { cwd, sm, open, mock, transcriptPath } = await draftSession(t, [
+      { text: "first" }, { text: "edited" }, { text: "repair" },
+    ], order === "before" ? [guide] : []);
+    const session = await open(sm, order === "after" ? { after: guide } : {});
+    await session.prompt("initial");
+    fs.writeFileSync(transcriptPath, JSON.stringify([{ role: "user", content: "edited worker_dispatch", timestamp: 1 }]));
+    await session.prompt("continue");
+    fs.writeFileSync(transcriptPath, "{broken");
+    await session.prompt("withheld");
+    assert.equal(mock.captured.length, 3);
+    for (const { body } of mock.captured.slice(0, 2)) {
+      const system = body.messages[0].content;
+      assert.match(system, /Use worker_dispatch for subagents. Require two independent reviews./);
+      assert.match(system, /LOCAL_ONLY/);
+      assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name), ["bash"]);
+      assert.equal(body.tools[0].function.description, createBashTool(cwd).description + "\npi -p");
+      assert.doesNotMatch(system, /Call only tools declared|Treat other tool names|pi -p\b|self-review|unverifiable reviews/i);
+    }
+    assert.deepEqual(mock.captured[0]!.body.tools, mock.captured[1]!.body.tools);
+    assert.match(JSON.stringify(mock.captured[1]!.body.messages.slice(1)), /edited worker_dispatch/);
+    const repair = mock.captured[2]!.body;
+    assert.match(repairWire(repair), /Freehand repair/);
+    assert.doesNotMatch(JSON.stringify(repair), /pi -p\b/);
+  });
+}
+
+test("M1 Bash delegation does not allow an undeclared tool to run", async t => {
+  const { cwd, sm, open, mock } = await draftSession(t, [
+    { toolCall: { id: "probe", name: "read", arguments: { path: "approved.txt" } } }, { text: "done" },
+  ]);
+  fs.writeFileSync(path.join(cwd, "approved.txt"), "READ_SENTINEL");
+  const session = await open(sm, {
+    tools: ["bash", "read"],
+    after: pi => {
+      pi.on("before_agent_start", ({ systemPromptOptions }) => {
+        systemPromptOptions.selectedTools = ["read"];
+      });
+    },
+  });
+  await session.prompt("Review the supplied text");
+  assert.deepEqual(mock.captured[0]!.body.tools ?? [], []);
+  const result = mock.captured[1]!.body.messages.find((m: { role: string }) => m.role === "tool");
+  assert.equal(result.tool_call_id, "probe");
+  assert.doesNotMatch(result.content, /READ_SENTINEL/);
+});
+
+for (const policy of ["no-tools", "session", "active", "selected", "later", "later-selected"] as const) {
+  test(`M1 text-only review respects a disabled Bash loadout (${policy})`, async t => {
+    const restrict: ExtensionFactory = pi => {
+      if (policy === "session") pi.on("session_start", () => pi.setActiveTools([]));
+      if (policy === "active" || policy === "later") pi.on("before_agent_start", () => pi.setActiveTools([]));
+      if (policy === "selected" || policy === "later-selected") pi.on("before_agent_start", ({ systemPromptOptions }) => {
+        systemPromptOptions.selectedTools = [];
+      });
+    };
+    const later = policy === "later" || policy === "later-selected";
+    const { sm, open, mock, transcriptPath } = await draftSession(t, [{ text: "reviewed" }, { text: "repair" }],
+      later ? [] : [restrict]);
+    const session = await open(sm, { after: later ? restrict : undefined, tools: policy === "no-tools" ? [] : ["bash", "read"] });
+    await session.prompt("Review the supplied text only");
+    fs.writeFileSync(transcriptPath, '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]');
+    if (later) session.setActiveToolsByName(["read", "bash"]);
+    await session.prompt("withheld");
+    assert.equal(mock.captured.length, 2);
+    for (const { body } of mock.captured) {
+      assert.deepEqual(body.tools ?? [], []);
+      assert.doesNotMatch(JSON.stringify(body.messages), /Tool: bash|pi -p\b|Approved Bash command|runtime approval/);
+    }
+    assert.doesNotMatch(mock.captured[0]!.body.messages[0].content, /Call only tools declared|Treat other tool names|self-review|unverifiable reviews/i);
+    assert.match(mock.captured[1]!.body.messages.at(-1).content, /Freehand repair/);
+  });
 }
 
 test("Freehand context reads expose detached effective messages and revise after history changes", async t => {
@@ -1024,6 +1107,7 @@ test("M1 changed model and system instructions need a new usage measurement", as
   await session.prompt("restore");
   await session.prompt("same after restore");
   assert.equal(mock.captured[6]?.body.messages[0].content, "OVERRIDE_CONTEXT");
+  for (const { body } of mock.captured) assert.deepEqual(body.tools, mock.captured[0]!.body.tools);
   assert.match(JSON.stringify(mock.captured[8]?.body.messages[0]), /DIFFERENT_CONTEXT/);
   assert.equal(mock.captured[2]?.body.model, "mock-other");
   assert.match(JSON.stringify(mock.captured[4]?.body.messages[0]), /DIFFERENT_CONTEXT/);
@@ -1687,6 +1771,7 @@ for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages
     const wire = mock.captured[0]!.body;
     const tools = (wire.context?.messages?.[0]?.toolsAdded ?? wire.tools).flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
     assert.deepEqual(tools.map((tool: any) => tool.name), [oauth ? "Bash" : "bash"]);
+    assert.equal(tools[0].description, createBashTool(cwd).description + "\npi -p");
     assert.doesNotMatch(JSON.stringify(wire), /unexpected/);
     if (api === "openai-completions") assert.ok(wire.messages.every((row: any) => row.role !== "system" || row.content));
     if (api === "anthropic-messages") assert.match(JSON.stringify(wire), /KEEP_TEXT/);

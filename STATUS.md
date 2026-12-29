@@ -1,4 +1,10 @@
-# Pi Workbench · Freehand usage · 2026-12-28
+# Pi Workbench · Freehand delegation · 2026-12-29
+
+## Local candidate, not released
+
+- [Delegation through Bash](docs/freehand.md#delegation-through-bash) uses foreground Pi CLI workers. Freehand adds only `pi -p` to the Bash description, not a delegation prompt. It preserves other extensions' sections and needs no workflow plugin.
+- Freehand does not enable a disabled Bash. The model decides when to split work. Review requirements belong to tasks and workflows, not the global prompt. Freehand does not enforce model identity, family, permissions or cost across processes.
+- `check:pi` verifies the hint and a separate no-tool worker with a JSONL receipt on loopback. Keep the installed v0.1.1 and Hub separate from this candidate.
 
 ## Freehand metering in v0.1.1
 

@@ -1,4 +1,4 @@
-# Freehand acceptance contract · 2026-12-28
+# Freehand acceptance contract · 2026-12-29
 
 The [repair contract](repair.md) supersedes the earlier blanket stop on malformed
 disk drafts. It keeps normal transport blocked and permits an isolated structural
@@ -32,6 +32,70 @@ service. A smaller implementation that loses any of these properties fails.
   under equivalent behavior. Measure full requests and individual costs.
   Do not trust mtime, the length of a conversation or a wall clock as proof
   of identical content. Include traces on and off, and slow observers.
+
+## Delegation through Bash
+
+Freehand appends only `pi -p` to the Bash description on normal requests.
+It adds no delegation instructions to the system prompt and needs no
+workflow plugin. With `pi` on the Bash path, the model can use print mode
+to run a separate worker. The model decides when to split work. The task
+or workflow sets any requirements for reviewers, permissions and evidence.
+
+A skill or extension can name tools outside the current loadout. Freehand
+leaves those instructions intact. They do not grant access to those tools.
+A forced prompt replaces the system text. Editing the draft does not edit
+the tool declaration. Repair requests omit the hint. Sidechat has no tools.
+
+Freehand blocks non-Bash tool calls even if another extension activates
+them. It keeps Bash only if it is active and selected. To disable Bash,
+use `--no-tools` or remove Bash from Pi's active tools. Freehand then offers
+neither delegation nor a Bash repair command. Hiding a declaration in a
+request does not deactivate the tool. A plugin that only hides Bash can
+leave a repair command in the diagnostic without a visible tool to run it.
+
+Trusted extensions can change tools or requests. To load skills without
+an optional extension, Pi accepts
+`"extensions": []` on that package's entry in `packages`. This also removes
+that package's hooks and policies. Keep any required controls enabled.
+
+Print mode alone can save a session and does not disable tools. For example,
+to send a task to a chosen model without saving the session:
+
+```sh
+pi -p --no-session --model PROVIDER/ID < task.txt
+```
+
+Bash waits for each foreground worker. Pi loads the child's settings and
+project context, not the parent's CLI flags. Check the provider, project
+context, extensions and permissions before sending the task. `--no-session`
+does not isolate files, suppress all traces or enforce a budget.
+
+### Checking a text review
+
+For a text-only review, add `--no-tools --mode json` to the worker command.
+
+Redirect events and errors to files in a fresh private directory per worker.
+Raw events can include system instructions and intermediate results. Filter
+them locally. Return only the receipt and answer to the parent model. This
+filter does not limit what the worker sends to its own provider.
+
+Give each reviewer the original material without another reviewer's findings.
+Check the last assistant `message_end` in the worker's JSONL. Require a
+nonempty answer and `stopReason` set to `stop`. Verify that no tools ran
+for a text review. Check the evidence for any claimed execution.
+
+Match `provider` and `model` to the requested route. Check any `responseModel`
+against the allowed models. The `model` field names the requested
+model. In Pi 1.12.0, `openai-responses` can omit a different
+model ID reported by the provider. A missing `responseModel` does not
+confirm which model answered. If identity matters and the receipt is
+inconclusive, check the provider's record for that response.
+
+The responder's identity alone does not prove who did the work. A successful
+exit does not prove a review took place. Two sessions or two model IDs do
+not prove two model families. If required evidence is missing,
+the review remains blocked. Freehand does not insert these steps into model
+requests, launch workers or enforce a review gate.
 
 ## Model-visible usage
 
@@ -132,6 +196,7 @@ npm run check:pi -- "$next"
 | Pi location under dist/core | Dependency and observable check |
 | --- | --- |
 | resource-loader.js, event-bus.js, extensions/loader.js | Discovery can run twice before binding. Subscribers run synchronously through their first await. Invalidating a runner removes subscriptions. A discovery-only instance must never claim ownership. Count publication receipts and check the wire across repeated loads. |
+| agent-session.js | Pi gives explicit changes to `selectedTools` priority over the live tool list. When Bash is allowed, Freehand narrows the live list without creating a prompt override. Test a later deactivation after the host restores multiple tools. |
 | agent-session.js, agent-session-runtime.js | Session shutdown precedes replacement or reload. Plain SDK dispose alone does not dispatch shutdown. The Hub explicitly emits it. Check socket replacement, removal, fresh draft paths and branch state. |
 | extensions/runner.js, sdk.js | Context receives cloned conversation rows. Pi restores system and tool state. Handlers can replace previous results. Test the actual adapter output after an earlier plugin changes it. |
 | session-manager.js | Journal entries include parents, custom entries have no visible message, and projection applies native omissions. The marker survives removal of the message next to it. Test live changes, equal timestamps, branch navigation and interruption. |

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ExtensionContext, ExtensionFactory, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, ExtensionFactory, NormalizedBuildSystemPromptOptions, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../../internal/live-protocol/src/index.ts";
 import { bashOnly } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
@@ -37,6 +37,9 @@ const overrideType = "she_pi_transcript_override";
 const cursorType = "she_pi_draft_cursor";
 const repairType = "she_pi_draft_repair";
 const publishedType = "she_pi_draft_published";
+
+const bashDelegation = `
+pi -p`;
 
 interface Publication extends Anchor {
   written: string;
@@ -458,14 +461,20 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       bridge?.emit({ kind: "status", isStreaming, model: model ? `${model.provider}/${model.id}` : "", thinkingLevel });
     }
 
+    function restrictToBash(prompt?: NormalizedBuildSystemPromptOptions) {
+      const tools = pi.getActiveTools().filter(name => name === "bash" && (!prompt || prompt.selectedTools.includes(name)));
+      pi.setActiveTools(tools);
+      if (prompt && !tools.length) prompt.selectedTools = [];
+    }
+
     pi.on("model_select", ({ model }, ctx) => {
       if (!owner) return;
-      pi.setActiveTools(["bash"]);
+      restrictToBash();
       status(ctx, !ctx.isIdle(), model);
     });
     pi.on("thinking_level_select", ({ level }, ctx) => {
       if (!owner) return;
-      pi.setActiveTools(["bash"]);
+      restrictToBash();
       status(ctx, !ctx.isIdle(), ctx.model, level);
     });
 
@@ -477,7 +486,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       ready = false;
       const settings = query.options;
       telemetry = new TurnTelemetry();
-      pi.setActiveTools(["bash"]);
+      restrictToBash();
       await bridge?.close();
       const sm = ctx.sessionManager;
       const id = parseSessionId(sm.getSessionId());
@@ -534,9 +543,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (ctx.model?.api === "pi-virtual") {
         ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
       }
-      pi.setActiveTools(["bash"]);
+      restrictToBash(systemPromptOptions);
       systemPromptOptions.customPrompt = buildFreehandSystemPrompt(transcriptPath);
-      systemPromptOptions.selectedTools = ["bash"];
     });
 
     function rejectDraft(ctx: ExtensionContext, note: string) {
@@ -548,8 +556,10 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     pi.on("tool_call", event => {
       if (owner === null) return { block: true, reason: "Session closed." };
-      if (!owner || !repairing) return;
-      if (!proposal || proposal.callId !== undefined || event.toolName !== "bash" || event.input.command !== proposal.command) {
+      if (!owner) return;
+      if (event.toolName !== "bash") return { block: true, reason: "Freehand only allows Bash." };
+      if (!repairing) return;
+      if (!proposal || proposal.callId !== undefined || event.input.command !== proposal.command) {
         return { block: true, reason: "Only the proposed removal patch is available during repair." };
       }
       proposal.callId = event.toolCallId;
@@ -587,7 +597,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         return { messages: [] };
       }
       let instruction = "No safe structural correction is available. Ask the user to preserve and repair the local file. Do not call tools.";
-      if (error.correction) {
+      if (error.correction && pi.getActiveTools().includes("bash")) {
         const { removed, patch, bytes } = error.correction;
         const command = `printf '%s' '${patch}'`;
         proposal = { command, generation, bytes, patch };
@@ -659,7 +669,16 @@ ${instruction}`;
     });
 
     pi.on("context_with_system", ({ messages }) => {
-      if (!owner || !repairing || !proposal || messages.length !== 2) return;
+      if (!owner) return;
+      if (!repairing) {
+        for (const message of messages) {
+          if (message.role !== "system") continue;
+          const bash = message.toolsAdded?.find(tool => tool.name === "bash");
+          if (bash) bash.description += bashDelegation;
+        }
+        return;
+      }
+      if (!proposal || messages.length !== 2) return;
       const [system, diagnostic] = messages;
       if (system?.role !== "system" || diagnostic?.role !== "user" || typeof diagnostic.content !== "string" ||
           !diagnostic.content.endsWith(proposal.command)) return;

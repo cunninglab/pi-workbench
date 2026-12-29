@@ -399,8 +399,6 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
 export function buildFreehandSystemPrompt(transcriptPath: string): string {
   return `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
 
-Tool: bash.
-
 Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
 
 Turn lines count successful replies since start or reload. Last request input refers to the previous successful request and excludes pending edits and new content. Input includes cache reads (hits) and writes. Partial totals omit missing values. Cost marked est includes a catalog estimate. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;

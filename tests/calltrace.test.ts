@@ -238,6 +238,7 @@ test("CT.3 calltrace and before_provider_request handle Responses API input addi
   const fakePi: any = {
     events: { emit() {}, on() {} },
     on(name: string, fn: Function) { handlers.set(name, fn); },
+    getActiveTools: () => ["bash"],
     setActiveTools() {},
     getThinkingLevel: () => "medium",
     appendEntry() {},

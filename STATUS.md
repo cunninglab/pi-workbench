@@ -1,4 +1,10 @@
-# Pi Workbench · Freehand usage · 2026-12-28
+# Pi Workbench · Freehand delegation · 2026-12-29
+
+## Terminal v0.1.2
+
+- [Delegation through Bash](docs/freehand.md#delegation-through-bash) uses foreground Pi CLI workers. Freehand adds only `pi -p` to the Bash description, not a delegation prompt. It preserves other extensions' sections and needs no workflow plugin.
+- Freehand does not enable a disabled Bash. The model decides when to split work. Review requirements belong to tasks and workflows, not the global prompt. Freehand does not enforce model identity, family, permissions or cost across processes.
+- `check:pi` verifies the hint and a separate no-tool worker with a JSONL receipt on loopback. The separately installed Hub is unchanged.
 
 ## Freehand metering in v0.1.1
 
@@ -8,7 +14,7 @@
 
 ## Terminal release
 
-- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.1` to select the same release across machines. Use `pi list` to check the active source.
+- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.2` to select the same release across machines. Use `pi list` to check the active source.
 - The [root manifest](package.json) selects only Freehand and Sidechat. [Upgrade and roll back](docs/releases.md) the pair together. Use `pi config` to disable Sidechat. Personal settings stay outside this repository.
 - [Migrate earlier installs](docs/releases.md#move-from-local-packages) before loading the Git package. Never select both the old local paths and the Git package. Keep the previous read-only artifacts for rollback.
 - The optional `she-pi-hub.service` stays on loopback with its own local release, Web client and Freehand factory. Terminal updates do not switch the service or its SDK. See the [ownership decision](docs/adr/0001-pi-workbench.md).

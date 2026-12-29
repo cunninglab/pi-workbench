@@ -10,6 +10,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import struct
 import subprocess
@@ -35,6 +36,15 @@ extension = Path(release["packages"][0] if release else Path(__file__).resolve()
 cli_args = ["node", str(cli), "--model", "loopback/demo", "--no-approve", "--no-mcp"]
 wide = "A" * 111 + "END112"
 requests = []
+worker_filter = """import json, sys
+events = list(map(json.loads, sys.stdin))
+assert not any(row["type"] == "tool_execution_start" for row in events)
+final, = [row["message"] for row in events
+          if row["type"] == "message_end" and row["message"]["role"] == "assistant"]
+receipt = {k: final[k] for k in ("provider", "model", "responseModel", "stopReason") if k in final}
+receipt["answer"] = "".join(block["text"] for block in final["content"] if block["type"] == "text")
+print(json.dumps(receipt))
+"""
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
@@ -53,8 +63,16 @@ class Provider(http.server.BaseHTTPRequestHandler):
                      "role": "assistant", "content": "REPLY" + str(len(requests))}, "finish_reason": "stop"}]}
         if len(requests) == 1 and "SIDE_EMPTY" in str(body):
             event["choices"][0]["delta"]["content"] += "\n\n" + wide
+        command = None
         if len(requests) == 3 and "Approved Bash command:" in str(body):
             command = body["messages"][-1]["content"].split("Approved Bash command:\n")[-1]
+        elif len(requests) == 7 and "DELEGATE_PROBE" in str(body["messages"][-1]["content"]):
+            command = (
+                "cd worker && pi -p --no-session --model loopback/demo --no-tools --mode json"
+                " < task.txt > events.jsonl 2> errors.log"
+                f" && python3 -c {shlex.quote(worker_filter)} < events.jsonl"
+            )
+        if command:
             event["choices"][0] = {"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "approve", "type": "function",
                 "function": {"name": "bash", "arguments": json.dumps({"command": command})},
@@ -171,9 +189,28 @@ def exercise(root, server):
     subprocess.run([*cli_args, "--no-extensions", "-e", str(extension), "-p", "PRINT"],
                    cwd=root, env=pi.env, capture_output=True, timeout=20, check=True)
     assert len(requests) == 6
-    for body in requests:
+    for index, body in enumerate(requests):
         assert tools(body) == ["bash"]
-        assert "transcript.json" in body["messages"][0]["content"]
+        system = body["messages"][0]["content"]
+        assert "transcript.json" in system
+        assert body["tools"][0]["function"]["description"].endswith("\npi -p") == (index != 2)
+
+    worker = root / "worker"
+    worker.mkdir(mode=0o700)
+    (worker / "task.txt").write_text("REVIEW_ONLY")
+    (worker / "AGENTS.md").write_text("WORKER_PRIVATE")
+    (root / "pi").symlink_to(cli)
+    env = dict(pi.env, PATH=f"{root}:{pi.env['PATH']}")
+    subprocess.run([*cli_args, "--no-session", "-p", "DELEGATE_PROBE"], cwd=root, env=env,
+                   capture_output=True, timeout=30, check=True)
+    assert len(requests) == 9
+    assert all(value in str(requests[7]) for value in ("WORKER_PRIVATE", "REVIEW_ONLY"))
+    assert not tools(requests[7]) and "DELEGATE_PROBE" not in str(requests[7])
+    result, = [m["content"] for m in requests[8]["messages"] if m["role"] == "tool"]
+    assert "WORKER_PRIVATE" not in result and "agent_start" not in result
+    receipt = json.loads(result.splitlines()[0])
+    assert receipt.pop("responseModel", "demo") == "demo"
+    assert receipt == {"provider": "loopback", "model": "demo", "stopReason": "stop", "answer": "REPLY8"}
 
 
 def check_sidechat(root, server, config, *, confirmed=True, previous=False):

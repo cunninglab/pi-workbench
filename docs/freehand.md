@@ -10,7 +10,7 @@ service. A smaller implementation that loses any of these properties fails.
 
 * Pi owns the conversation tree, tool execution, durable messages, receipts,
   provider conversion and summary generation. Freehand owns a replaceable
-  working prefix, a single Bash loadout, a prompt and per-run decorations.
+  working prefix, the tool restrictions, a prompt and per-run decorations.
   The terminal works without the Hub. The bridge and recorder observe it.
 * Start or reload binds one owner, restores the active branch and reconciles
   disk before a send. A request consumes the last published file plus only
@@ -35,7 +35,8 @@ service. A smaller implementation that loses any of these properties fails.
 
 ## Delegation through Bash
 
-Freehand appends only `pi -p` to the Bash description on normal requests.
+On normal requests Freehand appends this hint to the Bash description:
+`pi -p [--no-tools | --tools read,grep,find,ls]`.
 It adds no delegation instructions to the system prompt and needs no
 workflow plugin. With `pi` on the Bash path, the model can use print mode
 to run a separate worker. The model decides when to split work. The task
@@ -46,12 +47,29 @@ leaves those instructions intact. They do not grant access to those tools.
 A forced prompt replaces the system text. Editing the draft does not edit
 the tool declaration. Repair requests omit the hint. Sidechat has no tools.
 
-Freehand blocks non-Bash tool calls even if another extension activates
-them. It keeps Bash only if it is active and selected. To disable Bash,
-use `--no-tools` or remove Bash from Pi's active tools. Freehand then offers
-neither delegation nor a Bash repair command. Hiding a declaration in a
-request does not deactivate the tool. A plugin that only hides Bash can
+Freehand limits declarations and calls to tools that are both active and
+selected. It never restores a disabled tool.
+
+- **Writable:** If Bash is available, it is the only tool. This is the
+  default for the main session and `pi -p` workers.
+- **Read-only:** `pi -p --no-session --tools read,grep,find,ls` lets a worker
+  inspect files. A subset such as `--tools read,grep` stays a subset.
+  Without Bash, Freehand strips everything except those four readers,
+  including `edit`, `write` and orchestration tools.
+- **Text-only:** `--no-tools` or a selection with no eligible tools leaves
+  the worker without tools.
+
+Without Bash there is no delegation hint or Bash repair command. Repair
+blocks even read-only calls. Hiding a declaration in a request does not
+deactivate the tool. A plugin that only hides Bash can
 leave a repair command in the diagnostic without a visible tool to run it.
+
+If a trusted policy runs before Freehand in `before_agent_start`, calling
+`pi.setActiveTools(["bash"])` alone may leave Bash off after a text-only
+turn. Pi passes a snapshot of the selected tools to the handlers. An empty
+snapshot looks the same as an explicit denial. When the policy authorizes
+Bash again, set both the active tools and `event.systemPromptOptions.selectedTools`
+to `["bash"]` in the same handler. Do not override another policy's denial.
 
 Trusted extensions can change tools or requests. To load skills without
 an optional extension, Pi accepts
@@ -59,7 +77,7 @@ an optional extension, Pi accepts
 that package's hooks and policies. Keep any required controls enabled.
 
 Print mode alone can save a session and does not disable tools. For example,
-to send a task to a chosen model without saving the session:
+to send a task to a chosen model without saving a Pi session journal:
 
 ```sh
 pi -p --no-session --model PROVIDER/ID < task.txt
@@ -69,6 +87,14 @@ Bash waits for each foreground worker. Pi loads the child's settings and
 project context, not the parent's CLI flags. Check the provider, project
 context, extensions and permissions before sending the task. `--no-session`
 does not isolate files, suppress all traces or enforce a budget.
+
+Freehand still writes an editable `transcript.json` during the run. On
+`quit`, it removes an unchanged default draft it created for a session
+without a journal, even if the provider rejected the request. It keeps
+explicit paths, pre-existing files, pending edits and unresolved repairs.
+A reload or forced exit can leave a draft behind. For sensitive material,
+use a private, disposable runtime directory per worker. Check the directory
+before discarding it.
 
 ### Checking a text review
 
@@ -82,7 +108,9 @@ filter does not limit what the worker sends to its own provider.
 Give each reviewer the original material without another reviewer's findings.
 Check the last assistant `message_end` in the worker's JSONL. Require a
 nonempty answer and `stopReason` set to `stop`. Verify that no tools ran
-for a text review. Check the evidence for any claimed execution.
+for a text review. If the answer contains only a tool call written as text,
+count the review as missing. Do not run the text as a command. Check the
+evidence for any claimed execution.
 
 Match `provider` and `model` to the requested route. Check any `responseModel`
 against the allowed models. The `model` field names the requested
@@ -103,6 +131,10 @@ Freehand starts a new run at each Pi `session_start`, including reload and
 reopen. It counts successful assistant replies, including repair replies.
 Errors and aborts do not advance the counter. Editing the draft cannot change
 these totals. Existing lines stay frozen for prompt caching.
+
+The meter appears on the last user input, tool result, or extension message
+in a normal request. Repair diagnostics omit the meter. When the task resumes,
+the next reading includes the repair replies. The lines never enter the draft.
 
 `last request input` describes the previous successful reply in this run.
 It excludes pending edits and new messages. The first request shows
@@ -196,7 +228,7 @@ npm run check:pi -- "$next"
 | Pi location under dist/core | Dependency and observable check |
 | --- | --- |
 | resource-loader.js, event-bus.js, extensions/loader.js | Discovery can run twice before binding. Subscribers run synchronously through their first await. Invalidating a runner removes subscriptions. A discovery-only instance must never claim ownership. Count publication receipts and check the wire across repeated loads. |
-| agent-session.js | Pi gives explicit changes to `selectedTools` priority over the live tool list. When Bash is allowed, Freehand narrows the live list without creating a prompt override. Test a later deactivation after the host restores multiple tools. |
+| agent-session.js | Pi gives explicit changes to `selectedTools` priority over the live tool list. When any allowed tool remains, Freehand narrows the live list without creating a prompt override. Test a later deactivation after the host restores multiple tools. |
 | agent-session.js, agent-session-runtime.js | Session shutdown precedes replacement or reload. Plain SDK dispose alone does not dispatch shutdown. The Hub explicitly emits it. Check socket replacement, removal, fresh draft paths and branch state. |
 | extensions/runner.js, sdk.js | Context receives cloned conversation rows. Pi restores system and tool state. Handlers can replace previous results. Test the actual adapter output after an earlier plugin changes it. |
 | session-manager.js | Journal entries include parents, custom entries have no visible message, and projection applies native omissions. The marker survives removal of the message next to it. Test live changes, equal timestamps, branch navigation and interruption. |
@@ -358,9 +390,13 @@ remains paired with the search call.
 The five HTTP adapters above use a deliberate HTTP 400 after capturing
 the JSON. Tests include both Anthropic spelling paths. Pi's Anthropic
 OAuth formatting converts the registered `bash` to `Bash` and converts
-it back on receipt. The old filter removed the only tool. The candidate
-recognizes this spelling only for that API when Pi prepends its Claude
-Code identity block and emits a top-level `Bash` definition. Inferring it
+it back on receipt. Freehand matches title case only for that API when Pi
+prepends its Claude Code identity block and emits a top-level title-cased
+Claude Code alias (`Bash`, `Read` or `Grep`) from the allowed tools. Pi 1.11
+and 1.12 capitalize `Bash`, `Read` and `Grep` while leaving `find` and `ls`
+lowercase, so all four readers (`Read`, `Grep`, `find`, `ls`) survive on
+native OAuth requests while lowercase aliases (`bash`, `read`, `grep`) and
+unallowed tools are stripped. Inferring it
 from the beta flags failed on a custom `anthropic-beta` header and left
 an empty list. A change to Pi's identity text should trip the OAuth
 fixtures. They cover default and custom betas and an earlier plugin

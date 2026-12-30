@@ -50,13 +50,21 @@ export function filterDeclarations(payload: unknown, accept: (name: unknown) => 
   return Object.keys(patch).length ? { ...body, ...patch } : payload;
 }
 
-// Pi's Anthropic OAuth adapter title-cases the Claude Code tool names and
-// converts them back on receipt. Custom betas can erase all OAuth markers.
-// The adapter prepends its identity block even with custom betas.
-export function bashOnly(payload: unknown, api: string | undefined) {
+const claudeNames = new Map([["bash", "Bash"], ["read", "Read"], ["grep", "Grep"]]);
+
+// Pi's Anthropic OAuth adapter title-cases Claude Code tool names (leaving
+// non-Claude-Code names such as find and ls lowercase) and converts them back
+// on receipt. Custom betas can erase all OAuth markers. The adapter prepends
+// its identity block even with custom betas.
+export function allowedDeclarations(payload: unknown, api: string | undefined, allowed: readonly string[]) {
+  const oauthAliases = allowed.flatMap(name => {
+    const title = claudeNames.get(name);
+    return title ? [title] : [];
+  });
   const body = payload as { system?: unknown; tools?: unknown } | undefined;
   const titleCase = api === "anthropic-messages" && Array.isArray(body?.system)
     && body.system[0]?.text === "You are Claude Code, Anthropic's official CLI for Claude."
-    && Array.isArray(body.tools) && body.tools.some(t => t?.name === "Bash");
-  return filterDeclarations(payload, name => name === (titleCase ? "Bash" : "bash"));
+    && Array.isArray(body.tools) && body.tools.some(t => typeof t?.name === "string" && oauthAliases.includes(t.name));
+  const names = titleCase ? allowed.map(name => claudeNames.get(name) ?? name) : allowed;
+  return filterDeclarations(payload, name => typeof name === "string" && names.includes(name));
 }

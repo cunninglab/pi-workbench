@@ -13,7 +13,7 @@ pi update git:github.com/cunninglab/pi-workbench
 For a pinned install, repeat `pi install` with the desired release tag or full commit. Use the same command with the previous compatible tag to roll back both extensions. Updating a pinned package keeps its selected ref.
 
 ```sh
-pi install git:github.com/cunninglab/pi-workbench@v0.1.3
+pi install git:github.com/cunninglab/pi-workbench@v0.1.4
 ```
 
 Open a fresh terminal. Check that the main model has only Bash and **Alt+/** opens Sidechat with **No tools**. Existing sessions keep their loaded code until closed or reloaded. A package entry alone does not prove that both extensions loaded.

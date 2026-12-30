@@ -1037,6 +1037,98 @@ test("M1 repair blocks the approved Bash patch if an earlier tool_call handler r
   assert.equal(fs.readFileSync(transcriptPath, "utf8"), corrupt);
 });
 
+test("M1 missing image_file produces a DraftError repair diagnostic and degrades cleanly alongside missing results", async t => {
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [{ text: "ready" }, { text: "diag1" }, { text: "diag2" }]);
+  const session = await open(sm);
+  await session.prompt("start");
+
+  // Missing image_file alone must surface a clear DraftError diagnostic instead of aborting silently.
+  fs.writeFileSync(transcriptPath, JSON.stringify([
+    { role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_file", path: "does-not-exist.png" }], timestamp: 1 },
+  ]));
+  await session.prompt("missing-image");
+  assert.equal(mock.captured.length, 2);
+  const diag1 = repairWire(mock.captured[1]!.body);
+  assert.match(diag1, /Freehand repair 1\/3\. image_file could not be read\./);
+  assert.doesNotMatch(diag1, /Approved Bash command/);
+
+  // Unmatched toolCall before a missing image_file must hit removeUnmatchedCalls and degrade cleanly to no automatic patch (not throw raw ENOENT).
+  fs.writeFileSync(transcriptPath, JSON.stringify([
+    { role: "assistant", content: [{ type: "toolCall", id: "gap", name: "bash", arguments: {} }], timestamp: 1 },
+    { role: "user", content: [{ type: "text", text: "inspect" }, { type: "image_file", path: "still-missing.png" }], timestamp: 2 },
+  ]));
+  await session.prompt("missing-image-and-result");
+  assert.equal(mock.captured.length, 3);
+  const diag2 = repairWire(mock.captured[2]!.body);
+  assert.match(diag2, /Freehand repair 1\/3\. Tool sequence at assistant index 0 has 1 missing result\(s\) before index 1\./);
+  assert.match(diag2, /No safe structural correction is available/);
+  assert.doesNotMatch(diag2, /Approved Bash command/);
+});
+
+test("M1 system prompt omits transcript self-editing instructions when Bash is unavailable", async t => {
+  for (const [label, tools] of [["bash", ["bash"]], ["readonly", readers], ["none", []]] as const) {
+    const { sm, open, mock } = await draftSession(t, [{ text: label }]);
+    const session = await open(sm, { tools: [...tools] });
+    await session.prompt("check");
+    const system = String(mock.captured[0]!.body.messages[0].content);
+    if (label === "bash") {
+      assert.match(system, /Your editable context is stored in .*transcript\.json/);
+      assert.match(system, /"type": "image_file"/);
+    } else {
+      assert.doesNotMatch(system, /Your editable context is stored in|"type": "image_file"|You can edit it/);
+      if (label === "none") assert.doesNotMatch(system, /executes the tools you call|reply without calling a tool/);
+      else assert.match(system, /executes the tools you call/);
+    }
+  }
+});
+
+test("M1 later context hook deactivating Bash reconciles prompt, usage budget, and journal prompt hash", async t => {
+  let turn = 0;
+  const usageSeen: number[] = [];
+  const lateContext: ExtensionFactory = pi => {
+    pi.on("context", () => {
+      if (++turn === 2) pi.setActiveTools([]);
+    });
+    pi.on("context_with_system", ({ messages }) => {
+      if (turn === 2) {
+        for (const m of messages) {
+          if (m.role === "assistant" && m.usage) usageSeen.push(m.usage.totalTokens);
+        }
+      }
+    });
+  };
+  const { sm, open, mock } = await draftSession(t, [{ text: "first" }, { text: "second" }, { text: "reopened" }]);
+  const session = await open(sm, { after: lateContext });
+  await session.prompt("one");
+  await session.prompt("two");
+  assert.deepEqual(mock.captured[0]!.body.tools.map((tool: { function: { name: string } }) => tool.function.name), ["bash"]);
+  assert.deepEqual(mock.captured[1]!.body.tools ?? [], []);
+  assert.doesNotMatch(String(mock.captured[1]!.body.messages[0].content), /Your editable context is stored in|"type": "image_file"|executes the tools you call/);
+  assert.ok(usageSeen.length > 0 && usageSeen.every(total => total === 0), `expected non-empty zeroed usage after late mode switch, got ${usageSeen}`);
+  const branch = sm.getBranch();
+  const cursors = branch.map((e, i) => ({ e, i })).filter(({ e }) => e.type === "custom" && e.customType === "she_pi_draft_cursor");
+  assert.ok(cursors.length >= 3);
+  const before = (cursors.at(-2)!.e as { data: { prompt?: string; written: string } }).data;
+  const updated = cursors.at(-1)!;
+  const after = (updated.e as { data: { prompt?: string; written: string } }).data;
+  const receipt = branch[updated.i + 1];
+  assert.ok(before.prompt && after.prompt && before.prompt !== after.prompt, "journal must record the updated prompt hash after late mode change");
+  assert.equal(receipt?.type, "custom");
+  assert.equal((receipt as { customType?: string }).customType, "she_pi_draft_published");
+  assert.equal((receipt as { data?: unknown }).data, after.written);
+  // Reopening the persisted journal from disk must transmit cleanly with all three user turns preserved.
+  await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+  session.dispose();
+  const reopened = await open(SessionManager.open(sm.getSessionFile()!));
+  await reopened.prompt("three");
+  assert.equal(mock.captured.length, 3);
+  const users = mock.captured[2]!.body.messages
+    .filter((m: { role: string }) => m.role === "user")
+    .map((m: { content: string | Array<{ text?: string }> }) =>
+      (typeof m.content === "string" ? m.content : m.content.map(part => part.text ?? "").join("")).split("\n")[0]);
+  assert.deepEqual(users, ["one", "two", "three"]);
+});
+
 test("M1 read-only repair offers no Bash patch and blocks even read", async t => {
   const { cwd, sm, open, mock, transcriptPath } = await draftSession(t, [
     { text: "ready" }, { toolCall: { id: "probe", name: "read", arguments: { path: "sample.txt" } } }, { text: "stop" },
@@ -1057,7 +1149,10 @@ for (const policy of ["no-tools", "session", "active", "selected", "later", "lat
   test(`M1 text-only review respects a disabled Bash loadout (${policy})`, async t => {
     const restrict: ExtensionFactory = pi => {
       if (policy === "session") pi.on("session_start", () => pi.setActiveTools([]));
-      if (policy === "active" || policy === "later") pi.on("before_agent_start", () => pi.setActiveTools([]));
+      if (policy === "active" || policy === "later") pi.on("before_agent_start", ({ systemPromptOptions }) => {
+        pi.setActiveTools([]);
+        if (policy === "later" && systemPromptOptions.customPrompt) systemPromptOptions.customPrompt += "\nLATER_CUSTOM_SUFFIX";
+      });
       if (policy === "selected" || policy === "later-selected") pi.on("before_agent_start", ({ systemPromptOptions }) => {
         systemPromptOptions.selectedTools = [];
       });
@@ -1074,6 +1169,8 @@ for (const policy of ["no-tools", "session", "active", "selected", "later", "lat
     for (const { body } of mock.captured) {
       assert.deepEqual(body.tools ?? [], []);
       assert.doesNotMatch(JSON.stringify(body.messages), /Tool: bash|pi -p\b|Approved Bash command|runtime approval/);
+      assert.doesNotMatch(String(body.messages[0].content), /Your editable context is stored in|"type": "image_file"|executes the tools you call|reply without calling a tool/);
+      if (policy === "later") assert.match(String(body.messages[0].content), /LATER_CUSTOM_SUFFIX/);
     }
     assert.doesNotMatch(mock.captured[0]!.body.messages[0].content, /Call only tools declared|Treat other tool names|self-review|unverifiable reviews/i);
     assert.match(mock.captured[1]!.body.messages.at(-1).content, /Freehand repair/);

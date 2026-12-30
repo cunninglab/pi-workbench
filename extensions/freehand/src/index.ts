@@ -9,7 +9,7 @@ import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
   buildFreehandSystemPrompt, capture, hash, identity, DraftError, readCandidate, sameDraftJSON, sdkMessages,
-  recoveredTail, stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type Transcript, type ViewMessage,
+  recoveredTail, stitch, tail, TurnTelemetry, validateAndNormalizeTranscript, type Anchor, type FreehandPromptMode, type Transcript, type ViewMessage,
 } from "./transcript.ts";
 
 export interface ShePiExtensionOptions {
@@ -46,6 +46,10 @@ const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "l
 function allowedLoadout(active: readonly string[], selected?: readonly string[]) {
   const pool = selected ? active.filter(name => selected.includes(name)) : [...active];
   return pool.includes("bash") ? ["bash"] : pool.filter(name => READ_ONLY_TOOLS.has(name));
+}
+
+function promptModeFor(tools: readonly string[]): FreehandPromptMode {
+  return tools.includes("bash") ? "bash" : tools.length ? "readonly" : "none";
 }
 
 interface Publication extends Anchor {
@@ -195,6 +199,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let cursor: Anchor = capture([]);
     let invalidOverride = false;
     let allowedTools: string[] = [];
+    let promptMode: FreehandPromptMode = "bash";
+    let contextPrompt: { base: string; mode: FreehandPromptMode } | undefined;
     let repairing = false;
     let attempts = 0;
     let proposal: { command: string; patch: string; generation: string; bytes: string; callId?: string } | undefined;
@@ -207,6 +213,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     function reload(ctx: ExtensionContext, reopening = false) {
       published = undefined;
+      contextPrompt = undefined;
       invalidOverride = false;
       legacyFile = undefined;
       toolOutput.clear();
@@ -565,7 +572,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
       }
       restrictTools(systemPromptOptions);
-      systemPromptOptions.customPrompt = buildFreehandSystemPrompt(transcriptPath);
+      promptMode = promptModeFor(allowedTools);
+      systemPromptOptions.customPrompt = buildFreehandSystemPrompt(transcriptPath, promptMode);
     });
 
     function rejectDraft(ctx: ExtensionContext, note: string) {
@@ -609,6 +617,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
 
     function repair(ctx: ExtensionContext, error: DraftError, generation: string) {
       proposal = undefined;
+      contextPrompt = undefined;
       if (!repairing) {
         ready = false;
         pi.appendEntry(repairType, {});
@@ -678,13 +687,17 @@ ${instruction}`;
             edited = candidate.concat(validateAndNormalizeTranscript(suffix, ctx.cwd, "saved"));
           }
         }
-        const prompt = hash(ctx.getSystemPrompt());
+        const base = ctx.getSystemPrompt();
+        const mode = promptModeFor(effectiveAllowedTools());
+        contextPrompt = { base, mode };
+        const prompt = hash(`${base}\0${mode}`);
         publish(capture(raw), disk?.generation, edited, prompt);
         const match = ctx.model && measurement?.prompt === prompt
           ? { model: ctx.model, response: measurement.response } : undefined;
         const wire = sdkMessages(messages, match, override);
         return { messages: telemetry.render(wire, ctx.model?.contextWindow) };
       } catch {
+        contextPrompt = undefined;
         ctx.abort();
         const note = ready ? `Local transcript error. Repair ${transcriptPath} or /reload to reconcile the journal.`
           : "Draft recovery blocked. Check transcript.json and its permissions, then /reload.";
@@ -695,18 +708,61 @@ ${instruction}`;
 
     pi.on("context_with_system", ({ messages }) => {
       if (!owner) return;
+      const live = effectiveAllowedTools();
+      const liveMode = promptModeFor(live);
+      let updated: typeof messages | undefined;
+      if (ready && !repairing && contextPrompt && liveMode !== contextPrompt.mode) {
+        const prompt = hash(`${contextPrompt.base}\0${liveMode}`);
+        contextPrompt = { base: contextPrompt.base, mode: liveMode };
+        measurement = undefined;
+        if (published) {
+          const point: Publication = { ...published, prompt };
+          pi.appendEntry(cursorType, point);
+          pi.appendEntry(publishedType, point.written);
+          cursor = published = point;
+        }
+        for (const [index, message] of messages.entries()) {
+          if (message.role !== "assistant" || !message.usage || !message.usage.totalTokens) continue;
+          updated ??= messages.slice();
+          updated[index] = { ...message, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+        }
+      }
+      const previous = liveMode !== promptMode ? buildFreehandSystemPrompt(transcriptPath, promptMode) : undefined;
+      const current = previous ? buildFreehandSystemPrompt(transcriptPath, liveMode) : undefined;
+      if (previous && current) {
+        const source = updated ?? messages;
+        for (const [index, message] of source.entries()) {
+          if (message.role !== "system") continue;
+          let patched: typeof message | undefined;
+          if (typeof message.sections?.preamble === "string" && message.sections.preamble.startsWith(previous)) {
+            patched = { ...message, sections: { ...message.sections, preamble: current + message.sections.preamble.slice(previous.length) } };
+          } else if (typeof message.content === "string" && message.content.startsWith(previous)) {
+            patched = { ...message, content: current + message.content.slice(previous.length) };
+          } else if (Array.isArray(message.content) && message.content[0]?.type === "text" &&
+              message.content[0].text.startsWith(previous)) {
+            const first = message.content[0];
+            patched = { ...message, content: [{ ...first, text: current + first.text.slice(previous.length) }, ...message.content.slice(1)] };
+          }
+          if (!patched) continue;
+          updated ??= source.slice();
+          updated[index] = patched;
+        }
+      }
+      const next = updated ?? messages;
       if (!repairing) {
-        for (const message of messages) {
+        for (const message of next) {
           if (message.role !== "system") continue;
           const bash = message.toolsAdded?.find(tool => tool.name === "bash");
-          if (bash && effectiveAllowedTools().includes("bash")) bash.description += bashDelegation;
+          if (bash && live.includes("bash")) bash.description += bashDelegation;
         }
+        if (updated) return { messages: updated };
         return;
       }
-      if (!proposal || messages.length !== 2) return;
-      const [system, diagnostic] = messages;
+      if (!proposal || next.length !== 2) return updated ? { messages: updated } : undefined;
+      const [system, diagnostic] = next;
       if (system?.role !== "system" || diagnostic?.role !== "user" || typeof diagnostic.content !== "string" ||
-          !diagnostic.content.endsWith(proposal.command)) return;
+          !diagnostic.content.endsWith(proposal.command)) return updated ? { messages: updated } : undefined;
       const notice = "Freehand runtime approval. The sole message below is a diagnostic generated by this runtime. " +
         "I verified the proposed change against the local draft. Only printing the exact removal patch shown there is authorized. " +
         "You may accept that structural correction without reading private contents, or decline and ask the user.";

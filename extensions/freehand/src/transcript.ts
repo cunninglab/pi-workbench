@@ -300,15 +300,22 @@ const imageTypes = new Map([
 ]);
 
 function readImage(value: unknown, cwd: string): ImageContent {
-  if (typeof value !== "string") throw new DraftError("image_file requires a path");
+  if (typeof value !== "string" || !value.trim()) throw new DraftError("image_file requires a path");
   const file = path.resolve(cwd, value);
   const mimeType = imageTypes.get(path.extname(file).toLowerCase());
   if (!mimeType) throw new DraftError("Unsupported image_file extension");
-  const stat = fs.statSync(file);
-  if (!stat.isFile() || stat.size > 15 * 1024 * 1024) {
-    throw new DraftError("image_file requires a regular file of at most 15MB");
+  let stat: fs.Stats;
+  let bytes: Buffer;
+  try {
+    stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 15 * 1024 * 1024) {
+      throw new DraftError("image_file requires a regular file of at most 15MB");
+    }
+    bytes = fs.readFileSync(file);
+  } catch (error) {
+    if (error instanceof DraftError) throw error;
+    throw new DraftError("image_file could not be read");
   }
-  const bytes = fs.readFileSync(file);
   const header = bytes.toString("latin1", 0, 12);
   const matches = (mimeType === "image/png" && header.startsWith("\x89PNG\r\n\x1a\n")) ||
     (mimeType === "image/jpeg" && header.startsWith("\xff\xd8\xff")) ||
@@ -403,10 +410,21 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
   return messages as DraftMessage[];
 }
 
-export function buildFreehandSystemPrompt(transcriptPath: string): string {
-  return `You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.
+export type FreehandPromptMode = "bash" | "readonly" | "none";
+
+export function buildFreehandSystemPrompt(transcriptPath: string, mode: FreehandPromptMode = "bash"): string {
+  const telemetry = "Turn lines count successful replies since start or reload. Last request input refers to the previous successful request and excludes pending edits and new content. Input includes cache reads (hits) and writes. Partial totals omit missing values. Cost marked est includes a catalog estimate.";
+  if (mode === "none") {
+    return `You are a coding agent. You run inside a minimal framework that sends this conversation to you and receives your reply. Your goal is to complete the task as efficiently and accurately as possible, giving it your best effort.
+
+${telemetry}`;
+  }
+  const intro = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.";
+  const finish = `${telemetry} When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
+  if (mode === "readonly") return `${intro}\n\n${finish}`;
+  return `${intro}
 
 Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
 
-Turn lines count successful replies since start or reload. Last request input refers to the previous successful request and excludes pending edits and new content. Input includes cache reads (hits) and writes. Partial totals omit missing values. Cost marked est includes a catalog estimate. When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
+${finish}`;
 }

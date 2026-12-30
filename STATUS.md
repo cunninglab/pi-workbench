@@ -1,5 +1,10 @@
 # Pi Workbench · Freehand · 2026-12-29
 
+## Terminal v0.1.4
+
+- Missing or unreadable `image_file` entries in `transcript.json` now raise `DraftError` diagnostics instead of aborting with a generic transcript error, and degrade cleanly when paired with missing tool results.
+- Without Bash, Freehand omits transcript self-editing and `image_file` instructions from its system prompt (and omits tool-loop wording when no tools are active), while still accepting external `transcript.json` edits.
+
 ## Terminal v0.1.3
 
 - Sessions with Bash keep only Bash. Without Bash, Freehand keeps only active read-only tools (`read`, `grep`, `find`, `ls`)—e.g. `pi -p --no-session --tools read,grep,find,ls` or a subset; native Anthropic OAuth preserves all four (`Read`, `Grep`, `find`, `ls`). Use `--no-tools` for text only. See [delegation](docs/freehand.md#delegation-through-bash).
@@ -21,7 +26,7 @@
 
 ## Terminal release
 
-- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.3` to select the same release across machines. Use `pi list` to check the active source.
+- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.4` to select the same release across machines. Use `pi list` to check the active source.
 - The [root manifest](package.json) selects only Freehand and Sidechat. [Upgrade and roll back](docs/releases.md) the pair together. Use `pi config` to disable Sidechat. Personal settings stay outside this repository.
 - [Migrate earlier installs](docs/releases.md#move-from-local-packages) before loading the Git package. Never select both the old local paths and the Git package. Keep the previous read-only artifacts for rollback.
 - The optional `she-pi-hub.service` stays on loopback with its own local release, Web client and Freehand factory. Terminal updates do not switch the service or its SDK. See the [ownership decision](docs/adr/0001-pi-workbench.md).

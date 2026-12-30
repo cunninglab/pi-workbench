@@ -59,10 +59,12 @@ selected. It never restores a disabled tool.
 - **Text-only:** `--no-tools` or a selection with no eligible tools leaves
   the worker without tools.
 
-Without Bash there is no delegation hint or Bash repair command. Repair
-blocks even read-only calls. Hiding a declaration in a request does not
-deactivate the tool. A plugin that only hides Bash can
-leave a repair command in the diagnostic without a visible tool to run it.
+Without Bash there is no delegation hint, Bash repair command or
+transcript self-editing instruction in the system prompt (external edits to
+`transcript.json` still apply on saved sessions). Repair blocks even read-only
+calls. Hiding a declaration in a request does not deactivate the tool. A
+plugin that only hides Bash can leave a repair command in the diagnostic
+without a visible tool to run it.
 
 If a trusted policy runs before Freehand in `before_agent_start`, calling
 `pi.setActiveTools(["bash"])` alone may leave Bash off after a text-only

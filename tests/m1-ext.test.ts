@@ -222,6 +222,26 @@ test("telemetry includes cache reads and writes in the last request and keeps ea
   assert.match(current.content, /run in\/out\/hit 150\/5\/100 \| cost unknown/);
 });
 
+test("telemetry decorates extension input on the wire but not in the draft", async t => {
+  const context: ExtensionFactory = pi => {
+    pi.on("before_agent_start", () => ({
+      message: { customType: "fixture", content: [{ type: "text", text: "CONTEXT" }], display: false },
+    }));
+  };
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [{ text: "one" }, { text: "two" }], [context]);
+  const session = await open(sm);
+  await session.prompt("first");
+  await session.prompt("second");
+  const lines = mock.captured.map(({ body }) => JSON.stringify(body.messages).match(/\[turn [^\]]+\]/g));
+  assert.equal(lines[0]?.length, 1);
+  assert.equal(lines[1]?.length, 2);
+  assert.equal(lines[1]?.[0], lines[0]?.[0]);
+  assert.match(lines[1]?.[1] ?? "", /turn 2 .*run in\/out\/hit 100\/10\/0/);
+  const disk = fs.readFileSync(transcriptPath, "utf8");
+  assert.match(disk, /CONTEXT/);
+  assert.doesNotMatch(disk, /last request input/);
+});
+
 test("telemetry reports missing tool usage, keeps the gap after recovery and resets on reload", async t => {
   const toolCall = { id: "no-usage", name: "bash", arguments: { command: "printf result" } };
   const { sm, open, mock, transcriptPath } = await draftSession(t, [
@@ -771,8 +791,10 @@ async function draftSession(t: TestContext, turns: ScriptedTurn[], plugins: Exte
     compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 32 } });
   const agentDir = path.join(cwd, "agent");
   const sm: PiSessionManager = SessionManager.create(cwd, cwd);
-  async function open(manager: PiSessionManager, options: { after?: ExtensionFactory; tools?: string[] } = {}) {
-    const freehand = createShePiExtension({ transcriptPath, runtimeDir: cwd, enableBridge: false });
+  async function open(manager: PiSessionManager, options: { after?: ExtensionFactory; tools?: string[]; defaultDraft?: boolean } = {}) {
+    const freehand = createShePiExtension({
+      transcriptPath: options.defaultDraft ? undefined : transcriptPath, runtimeDir: cwd, enableBridge: false,
+    });
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
       extensionFactories: [...plugins, freehand, ...(options.after ? [options.after] : [])] });
     await resourceLoader.reload();
@@ -808,7 +830,7 @@ for (const order of ["before", "after"] as const) {
       assert.match(system, /Use worker_dispatch for subagents. Require two independent reviews./);
       assert.match(system, /LOCAL_ONLY/);
       assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name), ["bash"]);
-      assert.equal(body.tools[0].function.description, createBashTool(cwd).description + "\npi -p");
+      assert.equal(body.tools[0].function.description, createBashTool(cwd).description + "\npi -p [--no-tools | --tools read,grep,find,ls]");
       assert.doesNotMatch(system, /Call only tools declared|Treat other tool names|pi -p\b|self-review|unverifiable reviews/i);
     }
     assert.deepEqual(mock.captured[0]!.body.tools, mock.captured[1]!.body.tools);
@@ -818,6 +840,31 @@ for (const order of ["before", "after"] as const) {
     assert.doesNotMatch(JSON.stringify(repair), /pi -p\b/);
   });
 }
+
+test("M1 an earlier policy must activate and select Bash to restore it after a text-only review", async t => {
+  const policy: ExtensionFactory = pi => {
+    pi.on("before_agent_start", event => {
+      if (event.messageType !== "user") return;
+      if (event.prompt === "review") pi.setActiveTools([]);
+      if (event.prompt === "conflict" || event.prompt === "resume") {
+        pi.setActiveTools(["bash"]);
+        event.systemPromptOptions.selectedTools = event.prompt === "resume" ? ["bash"] : [];
+      }
+    });
+  };
+  const { sm, open, mock } = await draftSession(t, [
+    { text: "ready" }, { text: "reviewed" }, { text: "still off" },
+    { toolCall: { id: "granted", name: "bash", arguments: { command: "printf RESULT_37" } } }, { text: "done" },
+  ], [policy]);
+  const session = await open(sm);
+  for (const prompt of ["start", "review", "conflict", "resume"]) await session.prompt(prompt);
+  const [first, review, conflict, resumed, result] = mock.captured.map(({ body }) => body);
+  assert.deepEqual(review.tools ?? [], []);
+  assert.deepEqual(conflict.tools ?? [], []);
+  assert.equal(first.tools[0].function.name, "bash");
+  assert.deepEqual(resumed.tools, first.tools);
+  assert.match(result.messages.find((m: { role: string }) => m.role === "tool").content, /^RESULT_37/);
+});
 
 test("M1 Bash delegation does not allow an undeclared tool to run", async t => {
   const { cwd, sm, open, mock } = await draftSession(t, [
@@ -837,6 +884,173 @@ test("M1 Bash delegation does not allow an undeclared tool to run", async t => {
   const result = mock.captured[1]!.body.messages.find((m: { role: string }) => m.role === "tool");
   assert.equal(result.tool_call_id, "probe");
   assert.doesNotMatch(result.content, /READ_SENTINEL/);
+});
+
+const readers = ["read", "grep", "find", "ls"];
+
+for (const tools of [readers, ["read", "grep"], ["read", "edit", "write"]]) {
+  test(`M1 read-only worker narrows ${tools.join(",")} on the wire and at execution`, async t => {
+    const expected = tools.filter(name => readers.includes(name));
+    const { cwd, sm, open, mock } = await draftSession(t, [
+      { toolCall: { id: "inspect", name: "read", arguments: { path: "sample.txt" } } },
+      { text: "reviewed" },
+    ]);
+    const file = path.join(cwd, "sample.txt");
+    fs.writeFileSync(file, "ORIGINAL");
+    const session = await open(sm, { tools });
+    await session.prompt("inspect");
+    assert.deepEqual(session.getActiveToolNames(), expected);
+    assert.equal(mock.captured.length, 2);
+    for (const { body } of mock.captured) {
+      assert.deepEqual(body.tools.map((tool: { function: { name: string } }) => tool.function.name), expected);
+      assert.doesNotMatch(JSON.stringify(body), /pi -p\b/);
+    }
+    const result = mock.captured[1]!.body.messages.find((m: { role: string }) => m.role === "tool");
+    assert.match(result.content, /ORIGINAL/);
+    const blocked = ["bash", "edit", "write", "agent", "mcp_extra"];
+    const payload = { tools: [...readers, ...blocked].map(name => ({ name })) };
+    const runner = session.extensionRunner;
+    assert.deepEqual(await runner.emitBeforeProviderRequest(payload), { tools: expected.map(name => ({ name })) });
+    for (const toolName of blocked) {
+      const decision = await runner.emitToolCall({ type: "tool_call", toolName, toolCallId: "probe", input: {} });
+      assert.deepEqual(decision, { block: true, reason: "Freehand only allows active read-only tools." });
+    }
+  });
+}
+
+test("M1 reader selection strips writes on wire and execution and a later selection cannot grant Bash", async t => {
+  const policy: ExtensionFactory = pi => {
+    pi.on("before_agent_start", ({ systemPromptOptions }) => {
+      pi.setActiveTools(["read", "edit", "write", "grep"]);
+      systemPromptOptions.selectedTools = ["read", "edit", "write"];
+    });
+  };
+  const { sm, open, mock } = await draftSession(t, [{ text: "review" }, { text: "denied" }], [policy]);
+  const session = await open(sm, { tools: ["read", "grep", "edit", "write", "bash"], after: pi => {
+    pi.on("before_agent_start", event => {
+      if (event.messageType === "user" && event.prompt === "override") event.systemPromptOptions.selectedTools = ["bash"];
+    });
+  } });
+  await session.prompt("review");
+  assert.deepEqual(mock.captured[0]!.body.tools.map((t: { function: { name: string } }) => t.function.name), ["read"]);
+  for (const blocked of ["edit", "write", "grep", "bash"]) {
+    const decision = await session.extensionRunner.emitToolCall({ type: "tool_call", toolName: blocked, toolCallId: "probe", input: {} });
+    assert.equal(decision?.block, true);
+  }
+  await session.prompt("override");
+  assert.deepEqual(mock.captured[1]!.body.tools ?? [], []);
+  const decision = await session.extensionRunner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: "probe", input: {} });
+  assert.equal(decision?.block, true);
+});
+
+test("M1 reader narrowing preserves a later deactivation without creating a selection override", async t => {
+  const earlier: ExtensionFactory = pi => {
+    pi.on("before_agent_start", () => {
+      pi.setActiveTools(["read"]);
+    });
+  };
+  const { sm, open, mock } = await draftSession(t, [{ text: "empty" }], [earlier]);
+  const session = await open(sm, {
+    tools: ["read", "grep"],
+    after: pi => {
+      pi.on("before_agent_start", () => {
+        pi.setActiveTools([]);
+      });
+    },
+  });
+  await session.prompt("deactivated");
+  assert.deepEqual(session.getActiveToolNames(), []);
+  assert.deepEqual(mock.captured[0]!.body.tools ?? [], []);
+});
+
+test("M1 mixed restored snapshot preserves a later deactivation without creating a selection override", async t => {
+  const { sm, open, mock } = await draftSession(t, [{ text: "empty" }]);
+  const session = await open(sm, {
+    tools: ["read", "edit"],
+    after: pi => {
+      pi.on("before_agent_start", () => {
+        pi.setActiveTools([]);
+      });
+    },
+  });
+  session.setActiveToolsByName(["read", "edit"]);
+  await session.prompt("deactivated");
+  assert.deepEqual(session.getActiveToolNames(), []);
+  assert.deepEqual(mock.captured[0]!.body.tools ?? [], []);
+});
+
+test("M1 provider filtering and tool calls intersect with a later read-only narrowing", async t => {
+  let injected = false;
+  const earlier: ExtensionFactory = pi => {
+    pi.on("before_provider_request", ({ payload }) => {
+      const body = payload as { tools?: Array<{ type?: string; function?: { name?: string } }> };
+      if (!Array.isArray(body.tools) || !body.tools.length) return;
+      const extra = structuredClone(body.tools[0]!);
+      if (extra.function) extra.function.name = "grep";
+      body.tools.push(extra);
+      injected = true;
+    });
+  };
+  const { sm, open, mock } = await draftSession(t, [{ text: "narrowed" }], [earlier]);
+  const session = await open(sm, {
+    tools: ["read", "grep"],
+    after: pi => {
+      pi.on("before_agent_start", ({ systemPromptOptions }) => {
+        systemPromptOptions.selectedTools = ["read"];
+      });
+    },
+  });
+  await session.prompt("narrow");
+  assert.ok(injected);
+  assert.deepEqual(session.getActiveToolNames(), ["read"]);
+  assert.deepEqual(mock.captured[0]!.body.tools.map((tool: { function: { name: string } }) => tool.function.name), ["read"]);
+  const decision = await session.extensionRunner.emitToolCall({ type: "tool_call", toolName: "grep", toolCallId: "probe", input: {} });
+  assert.deepEqual(decision, { block: true, reason: "Freehand only allows active read-only tools." });
+});
+
+test("M1 repair blocks the approved Bash patch if an earlier tool_call handler revokes Bash", async t => {
+  let revoked = false;
+  const revoker: ExtensionFactory = pi => {
+    pi.on("tool_call", event => {
+      if (event.toolName === "bash") {
+        pi.setActiveTools([]);
+        revoked = true;
+      }
+    });
+  };
+  const patchCommand = "printf '%s' '[{\"op\":\"remove\",\"path\":\"/0\"}]'";
+  const { sm, open, mock, transcriptPath } = await draftSession(t, [
+    { text: "ready" },
+    { toolCall: { id: "apply-patch", name: "bash", arguments: { command: patchCommand } } },
+    { text: "blocked" },
+  ], [revoker]);
+  const session = await open(sm);
+  await session.prompt("start");
+  const corrupt = '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]';
+  fs.writeFileSync(transcriptPath, corrupt);
+  await session.prompt("repair");
+  assert.ok(revoked);
+  assert.match(repairWire(mock.captured[1]!.body), /Approved Bash command:\nprintf '%s' '\[\{"op":"remove","path":"\/0"\}\]'/);
+  const result = session.messages.find((m: { role: string }) => m.role === "toolResult");
+  assert.ok(result?.isError);
+  assert.match(result.content[0].text, /Only the proposed removal patch is available during repair/);
+  assert.equal(fs.readFileSync(transcriptPath, "utf8"), corrupt);
+});
+
+test("M1 read-only repair offers no Bash patch and blocks even read", async t => {
+  const { cwd, sm, open, mock, transcriptPath } = await draftSession(t, [
+    { text: "ready" }, { toolCall: { id: "probe", name: "read", arguments: { path: "sample.txt" } } }, { text: "stop" },
+  ]);
+  fs.writeFileSync(path.join(cwd, "sample.txt"), "PRIVATE");
+  const session = await open(sm, { tools: readers });
+  await session.prompt("start");
+  fs.writeFileSync(transcriptPath, '[{"role":"assistant","content":[{"type":"toolCall","id":"gap","name":"bash","arguments":{}}]}]');
+  await session.prompt("withheld");
+  assert.match(JSON.stringify(mock.captured[1]!.body), /Freehand repair/);
+  assert.doesNotMatch(JSON.stringify(mock.captured), /Approved Bash command|runtime approval|PRIVATE/);
+  const result = session.messages.find((m: { role: string }) => m.role === "toolResult");
+  assert.ok(result?.isError);
+  assert.match(result.content[0].text, /Only the proposed removal patch is available during repair/);
 });
 
 for (const policy of ["no-tools", "session", "active", "selected", "later", "later-selected"] as const) {
@@ -1709,6 +1923,33 @@ test("A malformed assistant call cannot become an unusable journal override", as
   assert.ok(!sm.getBranch().some(e => e.type === "custom" && e.customType === "she_pi_transcript_override"));
 });
 
+for (const mode of ["saved", "ephemeral", "explicit", "pending", "replaced", "repair", "reload"] as const) {
+  test(`Freehand only removes its own finished ephemeral draft on quit (${mode})`, async t => {
+    const { sm, open, cwd, transcriptPath } = await draftSession(t, [{ text: "ok" }, { text: "decline" }]);
+    const manager = mode === "saved" ? sm : SessionManager.inMemory(cwd);
+    const session = await open(manager, { defaultDraft: mode !== "explicit" });
+    const file = mode === "explicit" ? transcriptPath : path.join(cwd, "sessions", manager.getSessionId(), "transcript.json");
+    await session.prompt("ORIGINAL");
+    assert.match(fs.readFileSync(file, "utf8"), /ORIGINAL/);
+    const sibling = path.join(path.dirname(file), "keep.txt");
+    fs.writeFileSync(sibling, "unrelated");
+    if (mode === "pending") fs.writeFileSync(file, "[]");
+    if (mode === "replaced") {
+      fs.copyFileSync(file, file + ".copy");
+      fs.renameSync(file + ".copy", file);
+    }
+    if (mode === "repair") {
+      fs.writeFileSync(file, "{broken");
+      await session.prompt("withheld");
+    }
+    const before = fs.readFileSync(file);
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: mode === "reload" ? "reload" : "quit" });
+    assert.equal(fs.readFileSync(sibling, "utf8"), "unrelated");
+    if (mode === "ephemeral") assert.equal(fs.existsSync(file), false);
+    else assert.deepEqual(fs.readFileSync(file), before);
+  });
+}
+
 test("In-memory Pi reload must consume the pending edit exactly once", async t => {
   const { mock, cwd, open, transcriptPath } = await draftSession(t, [{ text: "ANSWER" }]);
   const session = await open(SessionManager.inMemory(cwd));
@@ -1721,15 +1962,17 @@ test("In-memory Pi reload must consume the pending edit exactly once", async t =
   assert.doesNotMatch(body, /REMOVE/);
 });
 
-for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages", "anthropic-oauth", "anthropic-oauth-custom", "openai-responses", "openai-completions"]) {
+for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages", "anthropic-oauth", "anthropic-oauth-custom", "anthropic-oauth-readers", "anthropic-oauth-find-ls", "openai-responses", "openai-completions"]) {
+  const readOnly = format === "anthropic-oauth-readers" || format === "anthropic-oauth-find-ls";
+  const findLsOnly = format === "anthropic-oauth-find-ls";
   const oauth = format.startsWith("anthropic-oauth");
   const api = oauth ? "anthropic-messages" : format;
-  test(`Only Bash reaches ${format} after an earlier plugin adds a tool`, async t => {
+  test(`Only ${readOnly ? "readers reach" : "Bash reaches"} ${format} after an earlier plugin adds a tool`, async t => {
     const { cwd, sm, mock, modelRuntime } = await draftSession(t, [{ reject: true }]);
     const agentDir = path.join(cwd, "agent");
     const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } });
     const model = { ...makeMockModel(mock.url), api, provider: "probe",
-      ...(format === "anthropic-oauth-custom" && { headers: { "anthropic-beta": "custom-fixture" } }),
+      ...((readOnly || format === "anthropic-oauth-custom") && { headers: { "anthropic-beta": "custom-fixture" } }),
       ...(api === "openai-completions" && { compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolAdditions: true } }) };
     const apiKey = oauth ? "sk-ant-" + "oat-synthetic-local-fixture" : "local-only";
     modelRuntime.registerProvider(model.provider, { baseUrl: mock.url, apiKey, api, models: [model] });
@@ -1750,7 +1993,9 @@ for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages
           (extra.function ?? extra).name = "unexpected";
           tools.push(extra);
           if (api === "openai-completions") assert.ok(p.messages.some((m: any) => m.tools?.length));
-          if (api === "anthropic-messages" && format !== "anthropic-oauth-custom") tools.unshift({ ...extra, name: oauth ? "bash" : "Bash" });
+          if (readOnly) {
+            tools.unshift(...["Bash", "Edit", "Write", "read", "grep", "Find", "Ls"].map(name => ({ ...extra, name })));
+          } else if (api === "anthropic-messages" && format !== "anthropic-oauth-custom") tools.unshift({ ...extra, name: oauth ? "bash" : "Bash" });
           if (api === "openai-responses") p.input.push({ type: "tool_search_output", tools: [extra] });
           if (api === "anthropic-messages") p.messages.push({ role: "system", content: [
             { type: "text", text: "KEEP_TEXT" },
@@ -1762,7 +2007,7 @@ for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages
       ] });
     await resourceLoader.reload();
     const { session } = await createAgentSession({ cwd, agentDir, settingsManager, modelRuntime, model,
-      resourceLoader, sessionManager: sm });
+      resourceLoader, sessionManager: sm, tools: findLsOnly ? ["find", "ls"] : readOnly ? readers : undefined });
     t.after(() => session.dispose());
     await session.bindExtensions({});
     await session.prompt("probe");
@@ -1770,8 +2015,9 @@ for (const format of ["pi-messages", "google-generative-ai", "anthropic-messages
     assert.equal(mock.captured.length, 1, session.messages.at(-1)?.errorMessage);
     const wire = mock.captured[0]!.body;
     const tools = (wire.context?.messages?.[0]?.toolsAdded ?? wire.tools).flatMap((tool: any) => tool.functionDeclarations ?? [tool.function ?? tool]);
-    assert.deepEqual(tools.map((tool: any) => tool.name), [oauth ? "Bash" : "bash"]);
-    assert.equal(tools[0].description, createBashTool(cwd).description + "\npi -p");
+    const expectedReaders = findLsOnly ? ["find", "ls"] : ["Read", "Grep", "find", "ls"];
+    assert.deepEqual(tools.map((tool: { name: string }) => tool.name), readOnly ? expectedReaders : [oauth ? "Bash" : "bash"]);
+    if (!readOnly) assert.equal(tools[0].description, createBashTool(cwd).description + "\npi -p [--no-tools | --tools read,grep,find,ls]");
     assert.doesNotMatch(JSON.stringify(wire), /unexpected/);
     if (api === "openai-completions") assert.ok(wire.messages.every((row: any) => row.role !== "system" || row.content));
     if (api === "anthropic-messages") assert.match(JSON.stringify(wire), /KEEP_TEXT/);
@@ -1958,6 +2204,7 @@ test("Freehand repair gives the model a turn after cutting three results and res
   const diagnostic = repairWire(mock.captured[2]!.body);
   assert.match(diagnostic, /index 0.*3 missing/i);
   assert.doesNotMatch(diagnostic, /last request input/);
+  assert.match(wire(3), /turn 4 .*last request input 100 tok .*run in\/out\/hit 300\/60\/0/);
   assert.match(wire(4), /turn 5 .*run in\/out\/hit 400\/80\/0/);
   assert.doesNotMatch(wire(2), /CONTINUE|EDIT_DONE|FIRST_RESULT/);
   assert.match(wire(3), /CONTINUE.*EDIT_DONE/);

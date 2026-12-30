@@ -185,6 +185,10 @@ function parseTranscript(text: string): unknown[] {
   return parsed;
 }
 
+function isTurnInput(m: AgentMessage) {
+  return m.role === "user" || m.role === "toolResult" || m.role === "custom";
+}
+
 export class TurnTelemetry {
   private readonly started = Date.now();
   private turns = 0;
@@ -252,7 +256,7 @@ export class TurnTelemetry {
   render(messages: AgentMessage[], contextWindow?: number): AgentMessage[] {
     const last = messages.at(-1);
     let lastKey: string | undefined;
-    if (last && (last.role === "user" || last.role === "toolResult")) {
+    if (last && isTurnInput(last)) {
       const lines = this.lines.get(last.timestamp) ?? new Map<string, string>();
       this.lines.set(last.timestamp, lines);
       const key = lastKey = identity(last);
@@ -274,10 +278,13 @@ export class TurnTelemetry {
       }
     }
     return messages.map((m): AgentMessage => {
-      if (m.role !== "user" && m.role !== "toolResult") return m;
+      if (!isTurnInput(m)) return m;
       const line = this.lines.get(m.timestamp)?.get(m === last && lastKey ? lastKey : identity(m));
       if (!line) return m;
-      if (typeof m.content === "string") return { ...m, role: "user", content: m.content + "\n" + line };
+      if (typeof m.content === "string") {
+        const content = m.content + "\n" + line;
+        return m.role === "custom" ? { ...m, content } : { ...m, role: "user", content };
+      }
       const content = [...m.content];
       const end = content.at(-1);
       if (end?.type === "text") content[content.length - 1] = { ...end, text: end.text + "\n" + line };

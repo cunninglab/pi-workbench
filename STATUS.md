@@ -1,4 +1,11 @@
-# Pi Workbench · Freehand delegation · 2026-12-29
+# Pi Workbench · Freehand · 2026-12-29
+
+## Terminal v0.1.3
+
+- Sessions with Bash keep only Bash. Without Bash, Freehand keeps only active read-only tools (`read`, `grep`, `find`, `ls`)—e.g. `pi -p --no-session --tools read,grep,find,ls` or a subset; native Anthropic OAuth preserves all four (`Read`, `Grep`, `find`, `ls`). Use `--no-tools` for text only. See [delegation](docs/freehand.md#delegation-through-bash).
+- On quit, Freehand removes its own unchanged default working draft for sessions without a journal. [Review the limits](docs/freehand.md#delegation-through-bash) before sending sensitive data.
+- Freehand now shows the [usage line](docs/freehand.md#model-visible-usage) when the last input is an extension message, including the reminder after repair. Diagnostics and saved drafts still omit the line.
+- [Bash permissions](docs/freehand.md#delegation-through-bash) are unchanged. A policy that runs before Freehand must both activate and select Bash to restore it after a text-only turn.
 
 ## Terminal v0.1.2
 
@@ -14,7 +21,7 @@
 
 ## Terminal release
 
-- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.2` to select the same release across machines. Use `pi list` to check the active source.
+- Install both extensions with `pi install git:github.com/cunninglab/pi-workbench`. Use `@v0.1.3` to select the same release across machines. Use `pi list` to check the active source.
 - The [root manifest](package.json) selects only Freehand and Sidechat. [Upgrade and roll back](docs/releases.md) the pair together. Use `pi config` to disable Sidechat. Personal settings stay outside this repository.
 - [Migrate earlier installs](docs/releases.md#move-from-local-packages) before loading the Git package. Never select both the old local paths and the Git package. Keep the previous read-only artifacts for rollback.
 - The optional `she-pi-hub.service` stays on loopback with its own local release, Web client and Freehand factory. Terminal updates do not switch the service or its SDK. See the [ownership decision](docs/adr/0001-pi-workbench.md).

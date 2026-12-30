@@ -4,7 +4,7 @@ import path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionContext, ExtensionFactory, NormalizedBuildSystemPromptOptions, SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import { parseSessionId, resolveLiveSocketDir, type SessionOwnerKind } from "../../../internal/live-protocol/src/index.ts";
-import { bashOnly } from "./provider.ts";
+import { allowedDeclarations } from "./provider.ts";
 import { CallTrace } from "./calltrace.ts";
 import { startBridge } from "./bridge.ts";
 import {
@@ -39,7 +39,14 @@ const repairType = "she_pi_draft_repair";
 const publishedType = "she_pi_draft_published";
 
 const bashDelegation = `
-pi -p`;
+pi -p [--no-tools | --tools read,grep,find,ls]`;
+
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"] as const);
+
+function allowedLoadout(active: readonly string[], selected?: readonly string[]) {
+  const pool = selected ? active.filter(name => selected.includes(name)) : [...active];
+  return pool.includes("bash") ? ["bash"] : pool.filter(name => READ_ONLY_TOOLS.has(name));
+}
 
 interface Publication extends Anchor {
   written: string;
@@ -182,10 +189,12 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     let trace: CallTrace | undefined;
     let bridge: Awaited<ReturnType<typeof startBridge>> | undefined;
     let transcriptPath: string;
+    let ephemeral: { generation?: string } | undefined;
     let published: Publication | undefined;
     let override: Transcript | undefined;
     let cursor: Anchor = capture([]);
     let invalidOverride = false;
+    let allowedTools: string[] = [];
     let repairing = false;
     let attempts = 0;
     let proposal: { command: string; patch: string; generation: string; bytes: string; callId?: string } | undefined;
@@ -280,13 +289,16 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       publish(cursor, disk?.generation);
     }
 
+    function draftGeneration(stat: fs.BigIntStats, digest: string) {
+      return hash(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${digest}`);
+    }
+
     function diskSnapshot() {
       const stat = fs.lstatSync(transcriptPath, { bigint: true });
       if (!stat.isFile()) throw new Error("Expected a transcript file");
       const bytes = fs.readFileSync(transcriptPath);
       const digest = hash(bytes);
-      const generation = hash(`${stat.dev}:${stat.ino}:${stat.mtimeNs}:${digest}`);
-      return { bytes, digest, generation };
+      return { bytes, digest, generation: draftGeneration(stat, digest) };
     }
 
     function readDraft() {
@@ -324,6 +336,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
           pi.appendEntry(cursorType, point);
         }
         cursor = published = point;
+        if (ephemeral) ephemeral.generation = draftGeneration(fs.lstatSync(temp, { bigint: true }), point.written);
         fs.renameSync(temp, transcriptPath);
         pi.appendEntry(publishedType, point.written);
         ready = true;
@@ -461,20 +474,26 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       bridge?.emit({ kind: "status", isStreaming, model: model ? `${model.provider}/${model.id}` : "", thinkingLevel });
     }
 
-    function restrictToBash(prompt?: NormalizedBuildSystemPromptOptions) {
-      const tools = pi.getActiveTools().filter(name => name === "bash" && (!prompt || prompt.selectedTools.includes(name)));
+    function restrictTools(prompt?: NormalizedBuildSystemPromptOptions) {
+      const tools = allowedLoadout(pi.getActiveTools(), prompt?.selectedTools);
+      allowedTools = tools;
       pi.setActiveTools(tools);
       if (prompt && !tools.length) prompt.selectedTools = [];
     }
 
+    function effectiveAllowedTools() {
+      const active = new Set(pi.getActiveTools());
+      return allowedTools.filter(name => active.has(name));
+    }
+
     pi.on("model_select", ({ model }, ctx) => {
       if (!owner) return;
-      restrictToBash();
+      restrictTools();
       status(ctx, !ctx.isIdle(), model);
     });
     pi.on("thinking_level_select", ({ level }, ctx) => {
       if (!owner) return;
-      restrictToBash();
+      restrictTools();
       status(ctx, !ctx.isIdle(), ctx.model, level);
     });
 
@@ -486,7 +505,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       ready = false;
       const settings = query.options;
       telemetry = new TurnTelemetry();
-      restrictToBash();
+      restrictTools();
       await bridge?.close();
       const sm = ctx.sessionManager;
       const id = parseSessionId(sm.getSessionId());
@@ -494,6 +513,8 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       const runtime = settings.runtimeDir ?? path.dirname(resolveLiveSocketDir());
       transcriptPath = settings.transcriptPath ?? path.join(runtime, "sessions", id, "transcript.json");
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true, mode: 0o700 });
+      ephemeral = settings.transcriptPath === undefined && !sm.getSessionFile() &&
+        !fs.lstatSync(transcriptPath, { throwIfNoEntry: false }) ? {} : undefined;
       reload(ctx, true);
       ready = true;
 
@@ -543,7 +564,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
       if (ctx.model?.api === "pi-virtual") {
         ctx.ui.notify("Virtual routers can read unedited Pi history before the draft check. Use a trusted router or a physical model.", "warning");
       }
-      restrictToBash(systemPromptOptions);
+      restrictTools(systemPromptOptions);
       systemPromptOptions.customPrompt = buildFreehandSystemPrompt(transcriptPath);
     });
 
@@ -557,9 +578,13 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
     pi.on("tool_call", event => {
       if (owner === null) return { block: true, reason: "Session closed." };
       if (!owner) return;
-      if (event.toolName !== "bash") return { block: true, reason: "Freehand only allows Bash." };
-      if (!repairing) return;
-      if (!proposal || proposal.callId !== undefined || event.input.command !== proposal.command) {
+      const live = effectiveAllowedTools();
+      if (!repairing) {
+        if (live.includes(event.toolName)) return;
+        return { block: true, reason: allowedTools.includes("bash")
+          ? "Freehand only allows Bash." : "Freehand only allows active read-only tools." };
+      }
+      if (!live.includes("bash") || event.toolName !== "bash" || !proposal || proposal.callId !== undefined || event.input.command !== proposal.command) {
         return { block: true, reason: "Only the proposed removal patch is available during repair." };
       }
       proposal.callId = event.toolCallId;
@@ -597,7 +622,7 @@ export function createShePiExtension(options: ShePiExtensionOptions = {}): Exten
         return { messages: [] };
       }
       let instruction = "No safe structural correction is available. Ask the user to preserve and repair the local file. Do not call tools.";
-      if (error.correction && pi.getActiveTools().includes("bash")) {
+      if (error.correction && effectiveAllowedTools().includes("bash")) {
         const { removed, patch, bytes } = error.correction;
         const command = `printf '%s' '${patch}'`;
         proposal = { command, generation, bytes, patch };
@@ -674,7 +699,7 @@ ${instruction}`;
         for (const message of messages) {
           if (message.role !== "system") continue;
           const bash = message.toolsAdded?.find(tool => tool.name === "bash");
-          if (bash) bash.description += bashDelegation;
+          if (bash && effectiveAllowedTools().includes("bash")) bash.description += bashDelegation;
         }
         return;
       }
@@ -696,7 +721,7 @@ ${instruction}`;
         return {};
       }
       if (!owner) return;
-      const outgoing = bashOnly(payload, ctx?.model?.api);
+      const outgoing = allowedDeclarations(payload, ctx?.model?.api, effectiveAllowedTools());
       trace?.request(outgoing);
       if (outgoing !== payload) return outgoing;
     });
@@ -761,12 +786,19 @@ ${instruction}`;
       status(ctx, false);
       proposal = undefined;
     });
-    pi.on("session_shutdown", async () => {
+    pi.on("session_shutdown", async ({ reason }) => {
+      const discard = reason === "quit" && owner && ready && !repairing && !invalidOverride &&
+        !owner.getSessionFile() && ephemeral?.generation;
       if (owner) owner = null;
       ready = false;
       proposal = undefined;
       trace = undefined;
-      await bridge?.close();
+      try {
+        if (discard && fs.lstatSync(transcriptPath, { throwIfNoEntry: false })?.isFile() &&
+            diskSnapshot().generation === discard) fs.unlinkSync(transcriptPath);
+      } finally {
+        await bridge?.close();
+      }
       bridge = undefined;
     });
   };

@@ -55,6 +55,9 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(body)
         print(f"loopback {len(requests)}: {body['model']} {tools(body)}", flush=True)
+        if "REJECT_EPHEMERAL" in str(body["messages"][-1]):
+            self.send_error(400, "Rejected ephemeral request")
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -72,10 +75,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 " < task.txt > events.jsonl 2> errors.log"
                 f" && python3 -c {shlex.quote(worker_filter)} < events.jsonl"
             )
+        call = None
         if command:
+            call = {"name": "bash", "arguments": json.dumps({"command": command})}
+        elif body["messages"][-1]["role"] == "user" and "READ_PROBE" in str(body["messages"][-1]):
+            call = {"name": "read", "arguments": json.dumps({"path": "task.txt"})}
+        if call:
             event["choices"][0] = {"index": 0, "delta": {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "approve", "type": "function",
-                "function": {"name": "bash", "arguments": json.dumps({"command": command})},
+                "function": call,
             }]}, "finish_reason": "tool_calls"}
         self.wfile.write(f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode())
 
@@ -193,8 +201,10 @@ def exercise(root, server):
         assert tools(body) == ["bash"]
         system = body["messages"][0]["content"]
         assert "transcript.json" in system
-        assert body["tools"][0]["function"]["description"].endswith("\npi -p") == (index != 2)
+        assert body["tools"][0]["function"]["description"].endswith("\npi -p [--no-tools | --tools read,grep,find,ls]") == (index != 2)
 
+    saved = set((root / "sessions").glob("*/transcript.json"))
+    assert saved and draft in saved
     worker = root / "worker"
     worker.mkdir(mode=0o700)
     (worker / "task.txt").write_text("REVIEW_ONLY")
@@ -204,6 +214,7 @@ def exercise(root, server):
     subprocess.run([*cli_args, "--no-session", "-p", "DELEGATE_PROBE"], cwd=root, env=env,
                    capture_output=True, timeout=30, check=True)
     assert len(requests) == 9
+    assert set((root / "sessions").glob("*/transcript.json")) == saved, "--no-session left a working draft"
     assert all(value in str(requests[7]) for value in ("WORKER_PRIVATE", "REVIEW_ONLY"))
     assert not tools(requests[7]) and "DELEGATE_PROBE" not in str(requests[7])
     result, = [m["content"] for m in requests[8]["messages"] if m["role"] == "tool"]
@@ -211,6 +222,20 @@ def exercise(root, server):
     receipt = json.loads(result.splitlines()[0])
     assert receipt.pop("responseModel", "demo") == "demo"
     assert receipt == {"provider": "loopback", "model": "demo", "stopReason": "stop", "answer": "REPLY8"}
+    failed = subprocess.run([*cli_args, "--no-session", "--no-tools", "-p", "REJECT_EPHEMERAL"],
+                            cwd=root, env=env, capture_output=True, timeout=20)
+    assert failed.returncode != 0 and len(requests) == 10 and not tools(requests[9])
+    assert set((root / "sessions").glob("*/transcript.json")) == saved, "failed worker left a working draft"
+
+    readers = ["read", "grep", "find", "ls"]
+    subprocess.run([*cli_args, "-p", "--no-session", "--tools", ",".join(readers), "READ_PROBE"],
+                   cwd=worker, env=env, capture_output=True, timeout=20, check=True)
+    first, inspected = requests[10:]
+    assert tools(first) == tools(inspected) == readers
+    assert "REVIEW_ONLY" not in str(first) and "pi -p" not in str(first)
+    result, = [m["content"] for m in inspected["messages"] if m["role"] == "tool"]
+    assert "REVIEW_ONLY" in result
+    assert set((root / "sessions").glob("*/transcript.json")) == saved, "read-only worker left a working draft"
 
 
 def check_sidechat(root, server, config, *, confirmed=True, previous=False):

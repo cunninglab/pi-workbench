@@ -79,7 +79,7 @@ first. The owner's private runbook includes the exact checks and verified file.
 |---|---|
 | J | Pi's branch, native messages, execution records, omissions and summaries. Only recorded results establish what Pi observed. |
 | C | Latest usable publication on this branch. A cursor locates its native cut. An override additionally stores the replacement prefix. A receipt confirms the file digest. |
-| D | Session-local draft. The model can delete, summarize, rewrite, reorder, repeat, or replace any paired working content, even with `[]`. A rewritten record is a memory claim, never evidence of execution. |
+| D | Session-local draft. The model can delete, summarize, rewrite, reorder, repeat, or replace any paired working content, by setting `messages` to `[]` while retaining `base_rev`. A rewritten record is a memory claim, never evidence of execution. |
 | R | Optional journal marker after C. It separates task work from repair exchanges. The next override consumes it. One optional in-memory proposal binds a patch to a file generation and a single tool call. |
 
 Pi owns tool execution, raw history and projection, including native context
@@ -95,7 +95,7 @@ a model-specific ordering rule. Freehand checks signature types, never their
 provider-specific meaning.
 
 1. **Read.** Reconcile C against the branch projection. Hash actual bytes.
-   A modified D must be valid on its own. A native suffix cannot complete a
+   A modified D must retain the published `base_rev` and be valid on its own. A native suffix cannot complete a
    fabricated or truncated group in D. Compare the normalized prefix alone,
    and attach the native suffix once. Existing image expansion, historical
    usage stripping and turn decorations have separate purposes.
@@ -111,7 +111,7 @@ provider-specific meaning.
    entire proposed copy. Refuse a lossy JSON round trip, more than 128 blocks
    in an affected row, an oversized path list or a preview over 4,096
    characters. Show fixed block types, counts, positions and a reverse-order
-   removal patch. There is no automatic acceptance.
+   removal patch rooted at `/messages`. There is no automatic acceptance.
 4. **Authorize.** During repair, the pre-execution hook permits just one Bash
    command, a literal printf of the proposed patch. Reject arbitrary shell
    commands, duplicate approvals and tool output substitutions. Verify the
@@ -125,8 +125,8 @@ provider-specific meaning.
    restored to the previous bytes. Stage the new publication, append the
    override or cursor, rename and append the confirmation before normal
    dispatch. Recorded intent governs interrupted publication. Confirmation
-   completes local adoption. A provider failure after adoption cannot undo
-   the edit. [Crash cases](recovery.md) distinguish these boundaries.
+   completes local publication. The edit remains pending until the provider
+   accepts it. [Protocol rejection](freehand.md#confirmation-and-rejection) retains only unchanged groups and new rows. [Crash cases](recovery.md) distinguish these boundaries.
 6. **Limit.** At most three diagnostic turns per agent run. An unanswered
    proposal grants nothing. A later run gets a new budget. Provider retry
    policy, user-initiated new runs and normal Bash execution have their own
@@ -146,11 +146,11 @@ branches, traces or data already sent.
 
 | Evidence | Action |
 |---|---|
-| Valid working content, supported local image or historical measurement metadata | Normalize automatically, preserve the native suffix and publish. |
+| Valid working content, authorized handles or supported local image | Normalize automatically, preserve the native suffix and publish. |
 | Missing draft results, fully validated subtractive patch | Ask the model to decide whether the surviving calls can be forgotten. Revalidate before publishing. |
 | Syntax or encoding damage, orphan result, unsupported block or oversized proposal | Offer a content-free diagnostic. No Bash command is authorized. Preserve the file for an explicit local repair. |
 | Unreadable storage, missing D during repair, unknown cut, native orphan, failed persistence or conflicting publication | Withhold normal requests. Restore the matching bytes or resolve the conflict offline, then reload. Never select a competing version by timestamp. |
-| Need to recover text that may have been intentionally deleted, or to disclose history to understand the task | The owner must decide what may be restored or sent. A task erased by the model may need to be restated. |
+| Need to recover text that may have been intentionally deleted, or to disclose history to understand the task | During structural repair, the owner must decide what may be restored or sent. Automatic protocol rollback excludes deleted and changed groups. A task erased by the model may need to be restated. |
 
 Suppose a process dies just before a payment, or immediately after payment
 but before recording a result. Both journals can contain just the call.

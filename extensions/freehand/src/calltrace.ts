@@ -6,6 +6,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ShePiExtensionOptions } from "./index.ts";
 import { filterDeclarations } from "./provider.ts";
 import { hash } from "./transcript.ts";
+import { containsTelemetryReading } from "./tail.ts";
 
 const safeHeader = /^(?:content-type|x-request-id|request-id|openai-processing-ms|openai-version|x-ratelimit-[\w-]+|retry-after)$/i;
 const secretField = /^(?:authorization|proxy-authorization|cookie|set-cookie|password|(?:access|refresh|id|auth|bearer)?[-_]?token|(?:client[-_]?)?secret|(?:[\w-]+-)?api[-_]?key)$/i;
@@ -18,7 +19,7 @@ function sanitize(value: unknown, omitHeaders = false): unknown {
   if (typeof value === "string") {
     const match = /data:(image\/[\w.+-]+)(?:;[^,]*)?;base64,/i.exec(value);
     if (match) return image(match[1]!, Buffer.from(value.slice(match.index + match[0].length), "base64"));
-    return value;
+    return containsTelemetryReading(value) ? { __redacted_telemetry: true } : value;
   }
   if (Array.isArray(value)) return value.map(item => sanitize(item, omitHeaders));
   if (!value || typeof value !== "object") return value;

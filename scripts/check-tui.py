@@ -55,7 +55,13 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         requests.append(body)
         print(f"loopback {len(requests)}: {body['model']} {tools(body)}", flush=True)
-        if "REJECT_EPHEMERAL" in str(body["messages"][-1]):
+        messages = body["messages"]
+        last = messages[-1]
+        tail = (last["role"] == "user" and isinstance(last["content"], str)
+                and last["content"].startswith("[turn ") and "\n[Freehand environment |" in last["content"])
+        if tail:
+            last = messages[-2]
+        if "REJECT_EPHEMERAL" in str(last):
             self.send_error(400, "Rejected ephemeral request")
             return
         self.send_response(200)
@@ -68,8 +74,8 @@ class Provider(http.server.BaseHTTPRequestHandler):
             event["choices"][0]["delta"]["content"] += "\n\n" + wide
         command = None
         if len(requests) == 3 and "Approved Bash command:" in str(body):
-            command = body["messages"][-1]["content"].split("Approved Bash command:\n")[-1]
-        elif len(requests) == 7 and "DELEGATE_PROBE" in str(body["messages"][-1]["content"]):
+            command = last["content"].split("Approved Bash command:\n")[-1]
+        elif len(requests) == 7 and "DELEGATE_PROBE" in str(last["content"]):
             command = (
                 "cd worker && pi -p --no-session --model loopback/demo --no-tools --mode json"
                 " < task.txt > events.jsonl 2> errors.log"
@@ -78,7 +84,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         call = None
         if command:
             call = {"name": "bash", "arguments": json.dumps({"command": command})}
-        elif body["messages"][-1]["role"] == "user" and "READ_PROBE" in str(body["messages"][-1]):
+        elif last["role"] == "user" and "READ_PROBE" in str(last):
             call = {"name": "read", "arguments": json.dumps({"path": "task.txt"})}
         if call:
             event["choices"][0] = {"index": 0, "delta": {"role": "assistant", "tool_calls": [{
@@ -86,6 +92,12 @@ class Provider(http.server.BaseHTTPRequestHandler):
                 "function": call,
             }]}, "finish_reason": "tool_calls"}
         self.wfile.write(f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode())
+
+
+def replace_draft(path, messages):
+    draft = json.loads(path.read_text())
+    draft["messages"] = messages
+    path.write_text(json.dumps(draft))
 
 
 def tools(body):
@@ -159,8 +171,8 @@ def exercise(root, server):
         old = pi.sockets()[0]
         pi.send("DISCARD")
         pi.wait(lambda: b"REPLY1" in pi.screen)
-        draft = root / "sessions" / old.stem / "transcript.json"
-        draft.write_text('[{"role":"user","content":"EDITED","timestamp":1}]')
+        draft = root / "sessions" / old.stem / "work" / "transcript.json"
+        replace_draft(draft, [{"role": "user", "content": "EDITED", "timestamp": 1}])
         inode = old.stat().st_ino
         pi.send("/reload")
         pi.wait(lambda: old.exists() and old.stat().st_ino != inode)
@@ -168,11 +180,11 @@ def exercise(root, server):
         pi.wait(lambda: b"REPLY2" in pi.screen)
         assert "DISCARD" not in str(requests[1]) and "EDITED" in str(requests[1])
         assert "REPLY1" in str(requests[1])
-        draft.write_text(json.dumps([
+        replace_draft(draft, [
             {"role": "user", "content": "KEPT"},
             {"role": "assistant", "content": [{"type": "toolCall", "name": "bash",
               "id": "WITHHELD", "arguments": {"command": "false"}}]},
-        ]))
+        ])
         pi.send("QUEUED")
         pi.wait(lambda: b"REPLY4" in pi.screen)
         assert "Freehand repair" in str(requests[2])
@@ -203,7 +215,7 @@ def exercise(root, server):
         assert "transcript.json" in system
         assert body["tools"][0]["function"]["description"].endswith("\npi -p [--no-tools | --tools read,grep,find,ls]") == (index != 2)
 
-    saved = set((root / "sessions").glob("*/transcript.json"))
+    saved = set((root / "sessions").glob("*/work/transcript.json"))
     assert saved and draft in saved
     worker = root / "worker"
     worker.mkdir(mode=0o700)
@@ -214,7 +226,7 @@ def exercise(root, server):
     subprocess.run([*cli_args, "--no-session", "-p", "DELEGATE_PROBE"], cwd=root, env=env,
                    capture_output=True, timeout=30, check=True)
     assert len(requests) == 9
-    assert set((root / "sessions").glob("*/transcript.json")) == saved, "--no-session left a working draft"
+    assert set((root / "sessions").glob("*/work/transcript.json")) == saved, "--no-session left a working draft"
     assert all(value in str(requests[7]) for value in ("WORKER_PRIVATE", "REVIEW_ONLY"))
     assert not tools(requests[7]) and "DELEGATE_PROBE" not in str(requests[7])
     result, = [m["content"] for m in requests[8]["messages"] if m["role"] == "tool"]
@@ -225,7 +237,7 @@ def exercise(root, server):
     failed = subprocess.run([*cli_args, "--no-session", "--no-tools", "-p", "REJECT_EPHEMERAL"],
                             cwd=root, env=env, capture_output=True, timeout=20)
     assert failed.returncode != 0 and len(requests) == 10 and not tools(requests[9])
-    assert set((root / "sessions").glob("*/transcript.json")) == saved, "failed worker left a working draft"
+    assert set((root / "sessions").glob("*/work/transcript.json")) == saved, "failed worker left a working draft"
 
     readers = ["read", "grep", "find", "ls"]
     subprocess.run([*cli_args, "-p", "--no-session", "--tools", ",".join(readers), "READ_PROBE"],
@@ -235,7 +247,7 @@ def exercise(root, server):
     assert "REVIEW_ONLY" not in str(first) and "pi -p" not in str(first)
     result, = [m["content"] for m in inspected["messages"] if m["role"] == "tool"]
     assert "REVIEW_ONLY" in result
-    assert set((root / "sessions").glob("*/transcript.json")) == saved, "read-only worker left a working draft"
+    assert set((root / "sessions").glob("*/work/transcript.json")) == saved, "read-only worker left a working draft"
 
 
 def check_sidechat(root, server, config, *, confirmed=True, previous=False):
@@ -274,11 +286,11 @@ def check_sidechat(root, server, config, *, confirmed=True, previous=False):
         pi.send("DISCARD_MAIN")
         pi.wait(lambda: b"REPLY2" in pi.screen)
         assert tools(requests[1]) == ["bash"] and "SIDE_EMPTY" not in str(requests[1])
-        draft = root / "sessions" / pi.sockets()[0].stem / "transcript.json"
+        draft = root / "sessions" / pi.sockets()[0].stem / "work" / "transcript.json"
         before = draft.read_bytes()
         old = side("SIDE_OLD", "REPLY3")
         assert "DISCARD_MAIN" in old and "SIDE_EMPTY" in old and draft.read_bytes() == before
-        draft.write_text('[{"role":"user","content":"KEEP_MAIN","timestamp":1}]')
+        replace_draft(draft, [{"role": "user", "content": "KEEP_MAIN", "timestamp": 1}])
         pi.send("ADOPT")
         pi.wait(lambda: b"REPLY4" in pi.screen)
         assert tools(requests[3]) == ["bash"] and "SIDE_OLD" not in str(requests[3])

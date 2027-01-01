@@ -255,12 +255,13 @@ test("CT.3 calltrace and before_provider_request handle Responses API input addi
     isIdle: () => true,
     sessionManager: {
       getSessionId: () => "responses-filter",
+      getEntries: () => [],
       getSessionFile: () => "",
       getBranch: () => [],
       buildSessionProjection: () => ({ messages: [], entries: [] }),
     },
   });
-  const filtered = handlers.get("before_provider_request")!({
+  const filtered = await handlers.get("before_provider_request")!({
     payload: {
       model: "gpt-6.2-sol",
       input: [
@@ -272,12 +273,17 @@ test("CT.3 calltrace and before_provider_request handle Responses API input addi
             { type: "function", name: "agent", parameters: {} },
           ],
         },
+        { role: "developer", content: `<cwd>\n${workDir}\n</cwd>` },
+        { role: "user", content: "hi" },
       ],
     },
-  });
+  }, { cwd: workDir, model: { provider: "openai", api: "openai-responses", id: "gpt-6.2-sol", contextWindow: 128000 } });
   assert.deepEqual(filtered.input[0].tools.map((t: any) => t.name), ["bash"]);
+  assert.match(filtered.instructions, /\[Freehand environment \|<cwd>/);
+  assert.deepEqual(filtered.input.at(-1), { role: "user", content: "hi" });
   const filteredReq = JSON.parse(fs.readFileSync(path.join(traceDir, "responses-filter", "requests.jsonl"), "utf8").trim());
   assert.deepEqual(filteredReq.tools, ["bash"]);
+  assert.doesNotMatch(JSON.stringify(filteredReq), /Freehand environment|\[turn /);
 });
 
 test("CT.4 only attribute a failed request to HTTP when a failure status was observed", t => {
@@ -399,4 +405,25 @@ test("Trace reports declarations added mid-conversation without reading tool arg
   ] });
   const rows = fs.readFileSync(path.join(traceDir, "mid/requests.jsonl"), "utf8").trim().split("\n");
   assert.deepEqual(rows.map(line => JSON.parse(line).tools), [["bash"], ["bash"], ["bash"]]);
+});
+
+test("Trace omits repeated environment and usage readings without changing active protocol data", t => {
+  const traceDir = fs.mkdtempSync(path.join(os.tmpdir(), "shepi-ct-echo-"));
+  t.after(() => fs.rmSync(traceDir, { recursive: true, force: true }));
+  const trace = CallTrace.start({ traceDir, enableTrace: true }, "echo")!;
+  const request = { messages: [
+    { role: "assistant", reasoning_content: "copied [Freehand environment | cwd=trace-private]" },
+    { role: "assistant", content: [
+      { type: "thinking", thinking: "[turn 9 300/400 73% est $0.8800 100 1/2/3 4s]" },
+      { type: "text", text: "ordinary answer about turn 9" },
+    ] },
+    { role: "tool", content: "[turn 12 | last request input 80 tok | current model window 400 tok]" },
+  ] };
+  const before = structuredClone(request);
+  trace.request(request);
+  assert.deepEqual(request, before);
+  const bytes = fs.readFileSync(path.join(traceDir, "echo/blobs.jsonl"), "utf8");
+  assert.doesNotMatch(bytes, /trace-private|\[turn |Freehand environment|0\.8800/);
+  assert.match(bytes, /ordinary answer about turn 9/);
+  assert.equal(bytes.split("__redacted_telemetry").length - 1, 3);
 });

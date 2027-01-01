@@ -9,7 +9,7 @@ const sdk = fs.realpathSync(process.argv[2]);
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freehand-mutants-"));
 const mutations = [
-  ["guard", "index", "if (!owner || !repairing) return;", "return;", "Freehand repair keeps", "true !== false"],
+  ["guard", "index", "if (!repairing) {\n        if (live.includes(event.toolName))", "if (true) {\n        if (live.includes(event.toolName))", "Freehand repair keeps", "true !== false"],
   ["late input", "index", "...after.filter", "...after.slice(0, 0).filter", "Freehand repair keeps", "QUEUED.*LATE"],
   ["privacy", "index", 'const content = `Freehand repair', 'const content = `${JSON.stringify(messages)} Freehand repair', "Freehand repair gives", "Freehand repair"],
   ["stale", "index", "diskSnapshot().generation === edit.generation", "true", "A newer draft", "NEW_VIEW"],

@@ -10,3 +10,4 @@ Run `npm test`. For package, SDK or deployment changes, follow the [release chec
 4. Run `npm test` before touching `she-pi-hub.service`. Do not deploy, restart or push without user authorization.
 5. Maintain the Pi extensions and local Session Hub here. Multi-topic Personal Agent work belongs in `../she`. Cross-project experiments belong in `../harness-research`.
 6. Overwrite [STATUS.md](STATUS.md) at milestone boundaries. Keep it within 50 lines.
+7. For Freehand online E2E, include GLM-5.3-Flash, DeepSeek-Flash, gpt-6.2-sol and gpt-6.3-astra. Report each family separately. See [Gate 2](docs/freehand.md#run-both-gates).

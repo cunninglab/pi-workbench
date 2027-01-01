@@ -130,10 +130,18 @@ try {
     const before = [transcriptPath, manager.getSessionFile()].map(file => fs.readFileSync(file, "utf8"));
     install(nextExtension);
     await session.reload();
-    assert.deepEqual([transcriptPath, manager.getSessionFile()].map(file => fs.readFileSync(file, "utf8")), before);
+    if (Array.isArray(JSON.parse(draft))) {
+      assert.ok(fs.readdirSync(path.dirname(transcriptPath)).some(name =>
+        name.startsWith(path.basename(transcriptPath) + ".legacy-") &&
+        fs.readFileSync(path.join(path.dirname(transcriptPath), name), "utf8") === draft));
+    } else {
+      assert.deepEqual([transcriptPath, manager.getSessionFile()].map(file => fs.readFileSync(file, "utf8")), before);
+    }
   }
   if (phase === "repair-native") {
-    fs.writeFileSync(transcriptPath, '[{"role":"user","content":"REPAIRED_VIEW","timestamp":1}]');
+    const { base_rev } = JSON.parse(fs.readFileSync(transcriptPath + ".recovery", "utf8"));
+    const messages = [{ role: "user", content: "REPAIRED_VIEW", timestamp: 1 }];
+    fs.writeFileSync(transcriptPath, JSON.stringify({ base_rev, messages }));
   }
   if (!opening || phase === "reload") {
     const prompt = { blocked: "BLOCKED_ATTEMPT", "verify-native": "VERIFY_REPAIRED" }[phase] ?? "RESUME_ME";

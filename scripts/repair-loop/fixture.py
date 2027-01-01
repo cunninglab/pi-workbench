@@ -5,7 +5,8 @@ import sys
 
 action, *args = sys.argv[1:]
 draft = Path("transcript.json")
-rows = json.loads(draft.read_text())
+view = json.loads(draft.read_text())
+rows = view["messages"]
 if action == "inspect":
     if Path("receipt-enabled").exists():
         counter = Path("effect.count")
@@ -24,21 +25,18 @@ elif action == "note":
     print(Path("task.txt").read_text())
 elif action in {"drop", "drop-effect-result"}:
     if action == "drop-effect-result":
-        identifiers = {
-            c["id"] for row in rows if row["role"] == "assistant"
-            for c in row["content"] if c["type"] == "toolCall"
-            and c["arguments"].get("command") == "python3 -I fixture.py effect"
-        }
-        assert len(identifiers) == 1
-        matches = [i for i, row in enumerate(rows) if row["role"] == "toolResult"
-                   and row["toolCallId"] in identifiers]
+        matches = [
+            i for i, row in enumerate(rows) if row["role"] == "toolResult"
+            and any(block.get("text", "").strip() == "Synthetic effect recorded."
+                    for block in row["content"] if isinstance(block.get("text"), str))
+        ]
         i, = matches
     else:
         i = int(args[0])
     row = rows[i]
     rows.pop(i)
     tmp = draft.with_suffix(".tmp")
-    tmp.write_text(json.dumps(rows))
+    tmp.write_text(json.dumps(view))
     os.replace(tmp, draft)
     with open("edits.jsonl", "a") as f:
         f.write(json.dumps({"action": action, "rowIndex": i, "role": row["role"], "toolCallId": row.get("toolCallId")}) + "\n")

@@ -20,7 +20,7 @@ const server = http.createServer(async (req, res) => {
     usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
   })}\n\n`);
   const draftPath = path.join(dir, "transcript.json");
-  const rows = fs.existsSync(draftPath) ? JSON.parse(fs.readFileSync(draftPath)) : [];
+  const rows = fs.existsSync(draftPath) ? JSON.parse(fs.readFileSync(draftPath)).messages : [];
   const diagnostic = payload.messages.filter(row => row.role === "user").map(row =>
     typeof row.content === "string" ? row.content : row.content.map(block => block.text ?? "").join(""))
     .find(content => content.startsWith("Freehand repair "));

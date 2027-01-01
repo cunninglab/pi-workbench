@@ -86,11 +86,11 @@ const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQD
 for (let i = 0; i < turns; i++) {
   if (scenario === "edits" && i > 0) {
     const draft = JSON.parse(fs.readFileSync(transcriptPath, "utf8"));
-    for (const row of draft) {
+    for (const row of Array.isArray(draft) ? draft : draft.messages) {
       if (row.role !== "user") continue;
       if (typeof row.content === "string") row.content = row.content.replaceAll("remove-me-", "edited-");
-      else for (const block of row.content) {
-        if (block.type === "text") block.text = block.text.replaceAll("remove-me-", "edited-");
+      else if (Array.isArray(row.content)) for (const block of row.content) {
+        if (block.type === "text" && typeof block.text === "string" && !block.$ref) block.text = block.text.replaceAll("remove-me-", "edited-");
       }
     }
     fs.writeFileSync(transcriptPath + ".next", JSON.stringify(draft));

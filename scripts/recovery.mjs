@@ -32,7 +32,7 @@ fs.writeFileSync(path.join(output, "environment.json"), JSON.stringify({
 }, null, 2));
 
 const afterEdit = '[{"role":"user","content":"KEEP_EDIT","timestamp":1}]';
-const command = `printf '%s' '${afterEdit}' > user-edit.tmp && mv -- user-edit.tmp transcript.json && printf x >> effect && printf RESULT_ONCE`;
+const command = `node -e 'const fs = require("fs"), draft = JSON.parse(fs.readFileSync("transcript.json")), messages = ${afterEdit}; fs.writeFileSync("user-edit.tmp", JSON.stringify(Array.isArray(draft) ? messages : { ...draft, messages }))' && mv -- user-edit.tmp transcript.json && printf x >> effect && printf RESULT_ONCE`;
 let requests = [];
 let requestLog;
 let truncated = false;
@@ -230,9 +230,12 @@ try {
             assert.equal(result.length, cut.endsWith("-result") ? 0 : 1);
             const preCrashRequests = cut === "none" ? 3 : 2;
             assert.equal(requests.length, preCrashRequests);
+            const draft = path.join(dir, "transcript.json");
+            const bytes = fs.readFileSync(draft, "utf8");
+            const unfenced = name === "old-new" && Array.isArray(JSON.parse(bytes)) &&
+              ["before-result", "torn-result", "torn-override"].includes(cut);
             if (mode === "conflict") {
-              const draft = path.join(dir, "transcript.json");
-              fs.writeFileSync(draft, afterEdit.replace("KEEP_EDIT", "UNCONFIRMED_EDIT"));
+              fs.writeFileSync(draft, fs.readFileSync(draft, "utf8").replace("KEEP_EDIT", "UNCONFIRMED_EDIT"));
               await run(dir, to, toExt, "blocked");
               snapshot(dir, "blocked");
               assert.equal(requests.length, preCrashRequests, "conflicting draft must block provider requests");
@@ -242,6 +245,11 @@ try {
               fs.renameSync(draft, path.join(dir, "unresolved-transcript.json"));
             }
             await run(dir, to, toExt, "restore");
+            if (unfenced) {
+              const digest = createHash("sha256").update(bytes).digest("hex");
+              assert.equal(fs.readFileSync(draft + ".legacy-" + digest, "utf8"), bytes);
+              assert.equal(typeof JSON.parse(fs.readFileSync(draft, "utf8")).base_rev, "string");
+            }
             const after = snapshot(dir, "after");
             if (before.malformed.length && after.malformed.length) {
               assert.deepEqual(after.malformed, before.malformed);
@@ -295,6 +303,26 @@ try {
       assert.ok(requests.at(-1).messages.some(row => userSaid(row, "VERIFY_REPAIRED")));
       assert.ok(!fs.existsSync(path.join(dir, "effect")));
     });
+    for (const cut of ["after-override", "after-rename"]) {
+      await scenario(`${i}-${from.version}_migration_${cut}`, async dir => {
+        await run(dir, from, oldFile, "create", "before-result", "", "SIGKILL");
+        const draft = path.join(dir, "transcript.json");
+        const digest = sha256(draft);
+        const bytes = fs.readFileSync(draft);
+        await run(dir, from, newFile, "restore", cut, "", "SIGKILL");
+        const backup = draft + ".legacy-" + digest;
+        assert.deepEqual(fs.readFileSync(backup), bytes);
+        assert.equal(requests.length, 2);
+        await run(dir, from, newFile, "resume-migration");
+        assert.equal(requests.length, 3);
+        assert.deepEqual(fs.readFileSync(backup), bytes);
+        assert.equal(typeof JSON.parse(fs.readFileSync(draft, "utf8")).base_rev, "string");
+        checkWire(requests.at(-1), "before-result");
+        assert.equal(fs.readFileSync(path.join(dir, "effect"), "utf8"), "x");
+        const journal = snapshot(dir, "after").entries;
+        assert.equal(journal.filter(row => row.customType === "she_pi_transcript_override").length, 1);
+      });
+    }
     await scenario(`${i}-${from.version}_reload_old-new`, async dir => {
       await run(dir, from, oldFile, "reload", "none", newFile);
       snapshot(dir, "after");

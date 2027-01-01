@@ -9,6 +9,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { requestView } from "./freehand-receipts.mjs";
 
 const { values } = parseArgs({ options: {
   sdk: { type: "string" }, baseline: { type: "string" }, candidate: { type: "string" },
@@ -36,6 +37,17 @@ const digestExtension = entry => Object.fromEntries(fs.readdirSync(path.dirname(
   .map(name => [name, sha(fs.readFileSync(path.join(path.dirname(entry), name)))]));
 const rawFile = path.join(out, "samples.jsonl");
 fs.writeFileSync(rawFile, "", { flag: "wx" });
+
+function withoutTail(messages) {
+  const { stable, tail } = requestView(messages, "openai-completions");
+  if (!tail) return messages;
+  if (stable.length < messages.length) return messages.slice(0, -1);
+  const last = messages.at(-1);
+  const content = stable.at(-1).content;
+  return messages.with(-1, {
+    ...last, content: Array.isArray(content) ? last.content.slice(0, content.length) : content,
+  });
+}
 
 const telemetry = /\[turn \d+ \| last request input [^\]]+\]/g;
 const toolScenario = scenario => scenario === "tools" || scenario === "tool-output";
@@ -103,7 +115,8 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
     const metrics = JSON.parse(stdout);
     assert.equal(all.length, turns * (toolScenario(scenario) ? 4 : 1));
     let prior;
-    const messageSets = all.map(({ body }, i) => {
+    const stable = all.map(({ body }) => ({ ...body, messages: withoutTail(body.messages) }));
+    const messageSets = stable.map((body, i) => {
       assert.deepEqual(body.tools.map(t => t.function.name), ["bash"]);
       const messages = body.messages.filter(m => m.role !== "system" && m.role !== "developer");
       assert.ok(JSON.stringify(messages).includes(`${scenario}-round-${Math.floor(i / (toolScenario(scenario) ? 4 : 1))}`));
@@ -125,7 +138,7 @@ async function runSample(scenario, variant, repetition, trace = scenario === "tr
         Array.isArray(m.content) ? { content: m.content.map(block => block.type === "text"
           ? { ...block, text: strip(block.text) } : block).filter(block => block.type !== "text" || block.text !== "") } : {}),
     }))));
-    const comparable = all.map(({ body }) => {
+    const comparable = stable.map(body => {
       if (!values["pair-prompt"] || variant !== "candidate") return body;
       const change = "Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing.";
       const messages = body.messages.map(m => m.role === "system" || m.role === "developer"

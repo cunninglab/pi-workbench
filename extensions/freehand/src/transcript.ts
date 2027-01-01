@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Api, ImageContent, Model, Usage } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+import { containsTelemetryReading } from "./tail.ts";
 
 export interface Anchor {
   syncedRawCount: number;
@@ -77,26 +78,45 @@ function draftMessage(message: ViewMessage): DraftMessage {
   return draft;
 }
 
-export function sameDraftJSON(edited: DraftMessage[], current: ViewMessage[]) {
-  return isDeepStrictEqual(edited, JSON.parse(JSON.stringify(current.map(draftMessage))));
+export function unchangedDraftPrefix(edited: readonly DraftMessage[], current: readonly ViewMessage[]) {
+  const previous = JSON.parse(JSON.stringify(current.map(draftMessage)));
+  const limit = Math.min(edited.length, previous.length);
+  let index = 0;
+  while (index < limit && isDeepStrictEqual(edited[index], previous[index])) index++;
+  return index;
 }
 
 export function sdkMessages(messages: ViewMessage[], match?: { model: Model<Api>; response: string }, edited?: Transcript): AgentMessage[] {
   // Only the measured response has a known prompt. An older receipt from the
   // requested model may describe a different prompt, even on the same branch.
   const latest = match && messages.findLast(m => m.role === "assistant" && m.usage && m.usage.totalTokens > 0);
-  return messages.map((message, i): AgentMessage => {
+  const currentTurn = messages.findLastIndex(m => m.role !== "assistant" && m.role !== "toolResult");
+  return messages.flatMap<AgentMessage>((message, i) => {
     // Pi compares timestamps across the prefix. Draft times cannot veto later measurements.
-    const m = edited && i < edited.messages.length &&
+    let m = edited && i < edited.messages.length &&
       (!Number.isFinite(message.timestamp) || message.timestamp > (edited.timestamp ?? 0))
       ? { ...message, timestamp: 0 } : message;
     if (m.role !== "assistant") return m;
+    if (i < currentTurn || m.stopReason !== "toolUse") {
+      const content = m.content.filter(block => block.type !== "thinking" || !containsTelemetryReading(block.thinking));
+      if (content.length < m.content.length) {
+        if (!content.length) return [];
+        m = { ...m, content };
+      }
+    }
     if (match && m === latest && m.usage && m.provider === match.model.provider && m.model === match.model.id &&
         m.api === match.model.api && identity(m) === match.response) return m;
     // Pi 1.12 skips all-zero usage when selecting a measured prefix.
     return { ...m, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
   });
+}
+
+export function canonicalJSON(value: unknown): string {
+  return JSON.stringify(value, (_, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]))
+      : item);
 }
 
 export function hash(text: string | Buffer): string {
@@ -107,25 +127,21 @@ export class DraftError extends Error {
   correction?: { bytes: string; removed: number; patch: string; preview: string };
 }
 
-export function readCandidate(bytes: Buffer, cwd: string) {
-  let text: string;
+export function validateCandidate(rows: unknown[], cwd: string, decode: (rows: unknown[]) => unknown[], revision: string) {
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    throw new DraftError("Invalid UTF-8");
-  }
-  const rows = parseTranscript(text);
-  try {
-    return validateAndNormalizeTranscript(rows, cwd);
+    validatePairs(rows);
+    return validateAndNormalizeTranscript(decode(rows), cwd);
   } catch (error) {
-    if (error instanceof MissingResults) error.correction = removeUnmatchedCalls(rows, cwd);
+    if (error instanceof MissingResults) {
+      error.correction = removeUnmatchedCalls(rows, cwd, decode, revision);
+    }
     throw error;
   }
 }
 
 class MissingResults extends DraftError {}
 
-function removeUnmatchedCalls(rows: unknown[], cwd: string) {
+function removeUnmatchedCalls(rows: unknown[], cwd: string, decode: (rows: unknown[]) => unknown[], revision: string) {
   let removed = 0;
   const proposed: unknown[] = [];
   const paths: string[] = [];
@@ -162,135 +178,16 @@ function removeUnmatchedCalls(rows: unknown[], cwd: string) {
     if (content.length || !omitted) proposed.push({ ...row, content });
     else paths.splice(start, omitted, `/${index}`);
   }
+  if (!removed) return undefined;
   try {
-    validateAndNormalizeTranscript(proposed, cwd);
-    const patch = JSON.stringify(paths.reverse().map(path => ({ op: "remove", path })));
+    validateAndNormalizeTranscript(decode(proposed), cwd);
+    const patch = JSON.stringify(paths.reverse().map(path => ({ op: "remove", path: "/messages" + path })));
     const bytes = JSON.stringify(proposed);
     if (!isDeepStrictEqual(JSON.parse(bytes), proposed) || preview.join("\n").length > 4096) return undefined;
-    return { bytes, removed, patch, preview: preview.join("\n") };
+    return { bytes: JSON.stringify({ base_rev: revision, messages: proposed }), removed, patch, preview: preview.join("\n") };
   } catch (error) {
     if (!(error instanceof DraftError)) throw error;
     return undefined;
-  }
-}
-
-function parseTranscript(text: string): unknown[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw new DraftError("transcript.json could not be parsed");
-  }
-  if (!Array.isArray(parsed)) throw new DraftError("Transcript must be a JSON array");
-  return parsed;
-}
-
-function isTurnInput(m: AgentMessage) {
-  return m.role === "user" || m.role === "toolResult" || m.role === "custom";
-}
-
-export class TurnTelemetry {
-  private readonly started = Date.now();
-  private turns = 0;
-  private lastInput?: number;
-  private tokenSamples = 0;
-  private input = 0n;
-  private output = 0n;
-  private hits = 0n;
-  private costSamples = 0;
-  private cost = 0;
-  private estimated = false;
-  private reported = new Map<string | undefined, { input: number; output: number } | "incomplete">();
-  // Most rows on resume have never been decorated in this run. Timestamp
-  // is only an index. Check full identity even for simultaneous messages.
-  private lines = new Map<number, Map<string, string>>();
-
-  startTurn() {
-    this.reported.clear();
-  }
-
-  observeChatChunk(chunk: unknown) {
-    if (!record(chunk)) return;
-    const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-    const usage = chunk.usage ?? (record(choice) ? choice.usage : undefined);
-    if (!record(usage)) return;
-    const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = usage;
-    const id = typeof chunk.id === "string" ? chunk.id : undefined;
-    this.reported.set(id, typeof input === "number" && typeof output === "number" &&
-      (total === undefined || total === input + output) ? { input, output } : "incomplete");
-  }
-
-  record(usage?: Usage | null, responseId?: string) {
-    this.turns++;
-    this.lastInput = undefined;
-    const reported = this.reported.get(responseId) ?? this.reported.get(undefined);
-    this.reported.clear();
-    if (!usage) return;
-
-    const { input, output, cacheRead, cacheWrite, totalTokens, cost } = usage;
-    const inputTokens = [input, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)
-      ? input + cacheRead + cacheWrite : 0;
-    const consistent = reported === undefined ? output > 0 :
-      reported !== "incomplete" && reported.input === inputTokens && reported.output === output;
-    const measured = consistent && inputTokens > 0 && Number.isSafeInteger(output) && output >= 0 &&
-      Number.isSafeInteger(totalTokens) && totalTokens === inputTokens + output;
-    if (measured) {
-      this.lastInput = inputTokens;
-      this.tokenSamples++;
-      this.input += BigInt(inputTokens);
-      this.output += BigInt(output);
-      this.hits += BigInt(cacheRead);
-    }
-
-    const total = cost?.total;
-    const fromProvider = cost?.totalFromProvider === true;
-    if (typeof total === "number" && Number.isFinite(total) &&
-        (fromProvider ? total >= 0 : measured && total > 0)) {
-      this.costSamples++;
-      this.cost += total;
-      this.estimated ||= !fromProvider;
-    }
-  }
-
-  // Decorate provider copies only. Replay earlier lines verbatim for prompt caching.
-  render(messages: AgentMessage[], contextWindow?: number): AgentMessage[] {
-    const last = messages.at(-1);
-    let lastKey: string | undefined;
-    if (last && isTurnInput(last)) {
-      const lines = this.lines.get(last.timestamp) ?? new Map<string, string>();
-      this.lines.set(last.timestamp, lines);
-      const key = lastKey = identity(last);
-      if (!lines.has(key)) {
-        const previousInput = this.lastInput === undefined ? (this.turns ? "unknown" : "unavailable") : `${this.lastInput} tok`;
-        const window = contextWindow ? `${contextWindow} tok` : "unavailable";
-        const tokens = this.turns && !this.tokenSamples ? "unknown" :
-          `${this.tokenSamples < this.turns ? "partial " : ""}${this.input}/${this.output}/${this.hits}`;
-        let cost = "unknown";
-        if (this.costSamples && Number.isFinite(this.cost)) {
-          const partial = this.costSamples < this.turns ? "partial " : "";
-          const estimated = this.estimated ? "est " : "";
-          const amount = this.cost.toFixed(4);
-          cost = partial + estimated + (this.cost > 0 && amount === "0.0000" ? "<$0.0001" : `$${amount}`);
-        }
-        const elapsed = Math.floor((Date.now() - this.started) / 1000);
-        lines.set(key, `[turn ${this.turns + 1} | last request input ${previousInput} | current model window ${window}` +
-          ` | run in/out/hit ${tokens} | cost ${cost} | elapsed ${elapsed}s]`);
-      }
-    }
-    return messages.map((m): AgentMessage => {
-      if (!isTurnInput(m)) return m;
-      const line = this.lines.get(m.timestamp)?.get(m === last && lastKey ? lastKey : identity(m));
-      if (!line) return m;
-      if (typeof m.content === "string") {
-        const content = m.content + "\n" + line;
-        return m.role === "custom" ? { ...m, content } : { ...m, role: "user", content };
-      }
-      const content = [...m.content];
-      const end = content.at(-1);
-      if (end?.type === "text") content[content.length - 1] = { ...end, text: end.text + "\n" + line };
-      else content.push({ type: "text", text: line });
-      return { ...m, content };
-    });
   }
 }
 
@@ -331,14 +228,13 @@ function record(value: unknown): value is Record<string, unknown> {
 
 const draftRoles = new Set(["user", "assistant", "toolResult", "custom", "bashExecution", "branchSummary", "compactionSummary"]);
 
-export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, source: "disk" | "saved" = "disk"): DraftMessage[] {
-  if (!Array.isArray(rawItems)) throw new DraftError("Transcript must be a JSON array");
+function validatePairs(rawItems: unknown[]) {
   const pending = new Map<string, string>();
   let callIndex = -1;
   function missing(index: number) {
     return new MissingResults(`Tool sequence at assistant index ${callIndex} has ${pending.size} missing result(s) before index ${index}`);
   }
-  const messages = rawItems.map((item: unknown, index) => {
+  for (const [index, item] of rawItems.entries()) {
     if (!record(item) || typeof item.role !== "string" || !draftRoles.has(item.role)) {
       throw new DraftError(`Invalid role at index ${index}`);
     }
@@ -348,6 +244,23 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
         pending.get(item.toolCallId) !== item.toolName || !pending.delete(item.toolCallId))) {
       throw new DraftError(`unpaired toolResult at index ${index}`);
     }
+    if (item.role !== "assistant" || !Array.isArray(item.content)) continue;
+    for (const block of item.content) {
+      if (!record(block) || block.type !== "toolCall") continue;
+      if (typeof block.name !== "string" || !block.name || typeof block.id !== "string" || !block.id.trim() || pending.has(block.id)) {
+        throw new DraftError(`unpaired or duplicate toolCall at index ${index}`);
+      }
+      callIndex = index;
+      pending.set(block.id, block.name);
+    }
+  }
+  if (pending.size) throw missing(rawItems.length);
+}
+
+export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, source: "disk" | "saved" = "disk"): DraftMessage[] {
+  if (!Array.isArray(rawItems)) throw new DraftError("Transcript must be a JSON array");
+  validatePairs(rawItems);
+  const messages = rawItems.map((item: Record<string, unknown>, index) => {
     if (((item.role === "branchSummary" || item.role === "compactionSummary") && typeof item.summary !== "string") ||
         (item.role === "bashExecution" && (typeof item.command !== "string" || typeof item.output !== "string"))) {
       throw new DraftError(`Invalid ${item.role} at index ${index}`);
@@ -389,14 +302,9 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
         if (source === "saved") throw new DraftError("Saved image must already be expanded");
         return readImage(block.path, cwd);
       }
-      if (block.type === "toolCall") {
-        if (item.role !== "assistant" || item.stopReason === "error" || item.stopReason === "aborted" ||
-            !record(block.arguments) || typeof block.name !== "string" || !block.name || typeof block.id !== "string" ||
-            !block.id.trim() || pending.has(block.id)) {
-          throw new DraftError(`unpaired or duplicate toolCall at index ${index}`);
-        }
-        callIndex = index;
-        pending.set(block.id, block.name);
+      if (block.type === "toolCall" && (item.role !== "assistant" || item.stopReason === "error" ||
+          item.stopReason === "aborted" || !record(block.arguments))) {
+        throw new DraftError(`Invalid toolCall at index ${index}`);
       }
       return block;
     });
@@ -406,25 +314,33 @@ export function validateAndNormalizeTranscript(rawItems: unknown, cwd: string, s
     }
     return { ...item, content };
   });
-  if (pending.size) throw missing(rawItems.length);
   return messages as DraftMessage[];
 }
 
 export type FreehandPromptMode = "bash" | "readonly" | "none";
 
-export function buildFreehandSystemPrompt(transcriptPath: string, mode: FreehandPromptMode = "bash"): string {
-  const telemetry = "Turn lines count successful replies since start or reload. Last request input refers to the previous successful request and excludes pending edits and new content. Input includes cache reads (hits) and writes. Partial totals omit missing values. Cost marked est includes a catalog estimate.";
-  if (mode === "none") {
-    return `You are a coding agent. You run inside a minimal framework that sends this conversation to you and receives your reply. Your goal is to complete the task as efficiently and accurately as possible, giving it your best effort.
+export function buildFreehandSystemPrompt(transcriptPath: string, mode: FreehandPromptMode = "bash", sessionMetadata = false, compact = false): string {
+  const intro = compact
+    ? "You are a coding agent. Respect the user's constraints."
+    : "You are a coding agent. Choose how to complete the task accurately and efficiently within the user's constraints.";
+  const telemetry = compact
+    ? "Exclude metadata from tool output. Turn gives ~free/window, hit%, cost, last input, in/out/cached, elapsed. Environment gives cwd, Git, background count, age."
+    : "Exclude turn and Freehand environment metadata from quoted output. Partial totals omit gaps. Est means estimated.";
+  if (mode === "none") return `${intro}
+
+No tools are available. You cannot open files or run commands. Answer from the supplied material. If a required check is impossible, say what remains unverified.
 
 ${telemetry}`;
-  }
-  const intro = "You are a coding agent. You run inside a minimal framework: one loop that sends this conversation to you, executes the tools you call, and appends their results. Nothing else is decided for you. How you approach the task, how you use your context, and so on are all yours to manage. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.";
-  const finish = `${telemetry} When the task is done, reply without calling a tool: that reply ends the task, so say what was produced and where.`;
-  if (mode === "readonly") return `${intro}\n\n${finish}`;
-  return `${intro}
+  const finish = "Pi executes the tools you call and returns their results. A reply without tool calls ends the task. Before finishing, verify the result against the request, including boundary cases. Match the requested reply format exactly.";
+  const common = [intro, telemetry, finish].join("\n\n");
+  if (mode === "readonly") return common;
+  const host = sessionMetadata
+    ? "\n\nPi Bash session metadata: PI_SESSION_ID, PI_PROVIDER, PI_MODEL, PI_REASONING_LEVEL."
+    : "";
+  return `${common}${host}
 
-Your editable context is stored in ${transcriptPath}. The framework writes it after every turn as a JSON message array. Keep each assistant’s toolCall blocks paired with immediately following toolResult rows by id and name. When trimming, remove both sides together. Never replay a command because its result is missing. You can edit it to remove, shorten or reorganize anything; if the file changes, your version is what gets sent next. Good context management should reduce overhead and remove irrelevant information from the context so you can stay more focused and do better work. To view an image, add it as { "type": "image_file", "path": "..." } in a user message’s content array in ${transcriptPath}; you will see it on the next turn.
+Freehand publishes a JSON object with base_rev and a messages array. Edit only messages. Keep base_rev unchanged. Reuse only $ref handles from this draft. When replacing signed text, remove the text block’s $ref. Each new text must fit in 4096 UTF-8 bytes. Read the latest file before editing. You may shorten or reorganize the messages. Protocol rejection keeps unchanged message groups and new inputs. Replaced or deleted groups stay out. Before the next model request Freehand validates your edits and adds new messages, including Bash results. Keep each assistant's toolCall blocks paired with immediately following toolResult rows. Match id and name to toolResult.toolCallId and toolResult.toolName. Trim both sides together. Never replay a command because its result is missing.
+To view an image next turn, add { "type": "image_file", "path": "..." } to a user message's content array. Relative image paths resolve from the session working directory.
 
-${finish}`;
+Your editable context is stored in ${JSON.stringify(transcriptPath)}.`;
 }

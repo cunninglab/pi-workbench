@@ -12,8 +12,8 @@ already installed:
 ```sh
 experiment=$(mktemp -d)
 mkdir "$experiment/previous"
-git archive d34db62 packages | tar -x -C "$experiment/previous"
-previous=packages/pi-freehand-ext/src/index.ts
+git archive d061f90 extensions/freehand internal/live-protocol | tar -x -C "$experiment/previous"
+previous=extensions/freehand/src/index.ts
 entry=extensions/freehand/src/index.ts
 releases="$HOME/.pi/agent/install/releases"
 node scripts/recovery.mjs "$experiment/results" "$experiment/previous/$previous" "$PWD/$entry" \
@@ -27,6 +27,12 @@ directory must be new. The command exits nonzero on a failed scenario. Set
 a subset. Labels include both version indexes, both version names, the
 extension combination and the failure boundary. Input hashes, Node version,
 OS version and the scenario filter are recorded in `environment.json`.
+
+A pending legacy array has no `base_rev`. The fixture requires automatic
+[import](freehand.md#legacy-drafts) when the previous publication and its
+receipt establish a unique boundary. The worker checks the backup bytes and
+the next request. A conflicting draft blocks transport until local resolution.
+Keep the session journal and its `.freehand/<id>/` directory together.
 
 ## What the experiment exercises
 
@@ -48,7 +54,8 @@ because the draft generation includes filesystem metadata.
 | Partial append of result, override or confirmation | Pi can continue from complete entries and an intact draft. A missing tool result follows the unknown-outcome rule. |
 | Changed file between append and reopening | The first reopen sends zero requests and gives a recoverable diagnostic. Moving the conflicting draft aside allows recovery from the journal. |
 | Interruption between native omissions during Pi length recovery | The first reopen sends zero requests and reports the unpaired tool result. An explicit whole-view draft replacement after opening permits a paired request and preserves the native journal. Bash never runs. |
-| Idle SDK reload with a pending edit | Reload leaves the draft and journal bytes intact. The following request reflects the pending edit and retains the earlier committed reply. |
+| Idle SDK reload with a pending edit | An anchored legacy array migrates once and the next request retains the earlier reply. |
+| Migration interrupted after override append or work file rename | Reopen keeps the original backup, includes the edit and recorded result once, and never replays Bash. |
 
 The worker wraps the filesystem calls in the child process and uses
 `SIGKILL` once the target call reaches the boundary. Partial append cases

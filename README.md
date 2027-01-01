@@ -15,7 +15,7 @@ Open a new Pi terminal. Press **Alt+/** to check for **Sidechat · No tools**. F
 To run the same release on several computers, use this pinned command on each one.
 
 ```sh
-pi install git:github.com/cunninglab/pi-workbench@v0.1.4
+pi install git:github.com/cunninglab/pi-workbench@v0.2.0
 ```
 
 Use `pi list` to check the selected source. See [updates and rollback](docs/releases.md#update-or-roll-back-the-terminal) before switching versions.
@@ -55,14 +55,26 @@ Keep the Hub on loopback. `--host` accepts `127.0.0.1`, `localhost` or `::1`. `-
 Use one live Pi owner per session. Edit its current file between requests, not during compaction,
 startup or shutdown. Finish the edit before Bash returns, preferably with a single rename.
 Pi reads the file at a request boundary. Two processes writing the same file do **not** merge.
-Edits to top-level assistant `usage` have no effect. The original Pi journal owns the receipts.
-Preserve provider signature strings when editing. A malformed signature can fail adapter
-conversion even when the local JSON is valid. Repair the draft before continuing.
-A content edit replaces the working prefix, including responses to the old context that arrived
-during editing. Pi estimates the new prefix until it has a measurement for it. Estimates can be wrong.
+Open the displayed `work/transcript.json`. Keep `base_rev` and edit `messages`.
+Use `{"base_rev":"<copy the current value>","messages":[]}` to clear the working
+prefix. Reuse only handles already present in the draft. When rewriting a signed
+text block, remove its block-level `$ref`. Preserve tool calls and their results
+together. The [storage contract](docs/freehand.md#ledger-work-file-and-refvault)
+explains attachments, size limits and backups.
 
-Freehand commits the working view locally before dispatch. HTTP failure preserves
-that edit. A deletion leaves the journal, traces and previously sent requests intact.
+Freehand saves each edit with new input and tool results before dispatch.
+A successful response confirms the view. On a [protocol rejection](docs/freehand.md#confirmation-and-rejection),
+Freehand keeps only unchanged groups from the accepted history, preserves new
+input and tool results, and queues one continuation. Removing or rewriting a
+group excludes its old version from automatic rollback. This can leave the
+model without earlier instructions. Deletion never erases the journal, object
+store, traces or previous requests. Keep private data out of the session.
+
+On upgrade, Freehand can [import a legacy array](docs/freehand.md#legacy-drafts)
+when the journal establishes its exact boundary. If migration blocks, preserve
+the original files privately. Move the conflicting draft aside, reopen, and
+reapply the intended changes to the new `messages` array. Keep the new revision
+and all later input and tool results. Use the upgraded reader for that session.
 
 If a draft loses tool results, Freehand offers a [bounded repair](docs/repair.md).
 The physical model sees a structural preview and may print the validated removal
@@ -70,7 +82,7 @@ patch through Bash. Freehand accepts only that exact command in repair mode.
 It withholds task history, including new input, until a valid view is ready.
 The model can decline. A refusal or an ambiguous edit may need local intervention.
 
-Keep the damaged draft and journal private. While the session is idle, repair the JSON
+Keep the damaged draft and journal private. While the session is idle, repair the `messages`
 array at the displayed path. Preserve both sides of any surviving tool pairs. Then continue
 in the same session. New inputs since publication are already queued. Never replay a
 command just because its result is missing. Do not edit concurrently with a repair.
@@ -83,7 +95,7 @@ may see the journal. A router that forwards its input elsewhere is not supported
 From the first request under this version, persistent sessions log a draft cursor, file and
 prompt digests and confirmation of the rename. Reopening with an intact draft picks up a
 completed Bash edit even if Pi stopped before reading it. If the runtime file is gone on
-reopen, only the last committed view and subsequent journal entries are recoverable. Use an empty array to clear
+reopen, only the last committed view and subsequent journal entries are recoverable. Clear only `messages` to empty
 the draft. Do not unlink the file or share its path between sessions.
 An unresolved repair requires its corresponding draft. If lost, restore the matching
 private copy before reopening. Do not downgrade during repair.
@@ -93,7 +105,8 @@ a conflict after interrupted publication, move the unresolved draft aside first.
 relevant edits to the recovered view. A missing Bash result in a recovered suffix is marked
 unknown, not reconstructed. Check the actual effects before considering a retry.
 
-For an invalid saved draft or an orphaned native tool result, open the session first. Replace the **whole**
+For an invalid saved draft or an orphaned native tool result, open the session first. Start from
+`transcript.json.recovery` and its fresh revision. Replace the **whole**
 working view through the point of opening, including any results you want to retain. Only new
 entries after open are appended. The extension cannot tell which older rows are on disk.
 
@@ -107,7 +120,7 @@ journal entries, so this extension declines that operation on branches with edit
 
 ## Calltrace
 
-By default, calltrace stores provider requests, response metadata and context edits in
+By default, calltrace stores requests before the ephemeral note, response metadata and context edits in
 `~/.local/state/she-pi/traces/<session-id>/`. An explicit extension `runtimeDir` moves
 traces to its `traces/` subdirectory. Set `SHE_PI_TRACE_DIR` to override the location
 or `SHE_PI_TRACE=0` to disable recording. Images are replaced with hashes and sizes.

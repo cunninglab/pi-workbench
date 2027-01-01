@@ -4,6 +4,8 @@
 
 Pi manages Freehand and Sidechat as one [Git package](https://docs.earendil.com/pi/latest/packages). Run `pi list` to check your source. Save side drafts and answers before changing versions. Finish any [repair](repair.md) before switching. Never downgrade with a pending repair.
 
+**Before crossing the v0.2.0 format boundary**, follow the [backup and restore procedure](freehand-release.md#upgrade-and-rollback). Keep journals, sibling vaults and work files together. Switching a package pin alone cannot undo a migration.
+
 For an unpinned install, update just this package.
 
 ```sh
@@ -13,7 +15,7 @@ pi update git:github.com/cunninglab/pi-workbench
 For a pinned install, repeat `pi install` with the desired release tag or full commit. Use the same command with the previous compatible tag to roll back both extensions. Updating a pinned package keeps its selected ref.
 
 ```sh
-pi install git:github.com/cunninglab/pi-workbench@v0.1.4
+pi install git:github.com/cunninglab/pi-workbench@v0.2.0
 ```
 
 Open a fresh terminal. Check that the main model has only Bash and **Alt+/** opens Sidechat with **No tools**. Existing sessions keep their loaded code until closed or reloaded. A package entry alone does not prove that both extensions loaded.

@@ -1,10 +1,11 @@
-# Freehand acceptance contract · 2026-12-29
+# Freehand acceptance contract · 2027-01-01
 
 The [repair contract](repair.md) supersedes the earlier blanket stop on malformed
 disk drafts. It keeps normal transport blocked and permits an isolated structural
 diagnostic on a trusted physical model. Additional tests cover the approval path.
 
-Baseline is 9bbd62f (production source 8481c46). Test against real Pi with one
+The [release comparison](freehand-release.md) used the actual installed
+v0.1.4 checkout at `d061f909`. Test against real Pi with one
 writer, local physical models, an isolated home, synthetic sessions and no
 service. A smaller implementation that loses any of these properties fails.
 
@@ -14,8 +15,8 @@ service. A smaller implementation that loses any of these properties fails.
   The terminal works without the Hub. The bridge and recorder observe it.
 * Start or reload binds one owner, restores the active branch and reconciles
   disk before a send. A request consumes the last published file plus only
-  subsequent native messages. A validated edit supersedes the prefix even on
-  HTTP failure. Persist intent, atomically replace the file, then confirm.
+  subsequent native messages. A validated edit stays pending until a
+  successful reply. Local publication and provider acceptance have separate receipts.
   A missing file on reopen can restore only journaled content. A conflict,
   incomplete initialization or invalid input must stop normal task transport.
 * Preserve accepted deletions and new input through resume and compaction,
@@ -32,6 +33,175 @@ service. A smaller implementation that loses any of these properties fails.
   under equivalent behavior. Measure full requests and individual costs.
   Do not trust mtime, the length of a conversation or a wall clock as proof
   of identical content. Include traces on and off, and slow observers.
+
+## Ledger, work file and RefVault
+
+Pi's append-only session journal is the ledger. Freehand consumes the active
+branch projection. It never rewrites recorded messages, tool results or usage.
+Pi still persists its original event payloads. A user with filesystem access
+can modify local files. The append-only guarantee applies to Freehand edits
+through the extension, without OS-level protection against Bash.
+
+The default file is `<runtime>/sessions/<id>/work/transcript.json`.
+Keep `base_rev` from the latest publication. Modify only `messages`.
+Each publication issues a fresh revision. A stale revision or naked array
+cannot replace the working view. The example omits any attachment.
+
+```json
+{"base_rev":"<current revision>","messages":[{"role":"user","content":"Continue the migration."}]}
+```
+
+Text above 4096 UTF-8 bytes, images, reasoning, tool arguments, signatures
+and provider metadata become typed SHA-256 objects. A tool call retains its
+ID and name for pairing. Each `$ref` must belong to the current publication
+and match the expected type and digest. To replace a signed text block,
+remove its block-level handle. New inline text must fit the limit. Import a
+local image with `{"type":"image_file","path":"fixture.png"}`. Publication
+replaces the import with a handle. An image header check cannot guarantee
+that the provider will decode the file.
+
+A change to historical content invalidates dependent reasoning.
+Freehand keeps the unchanged prefix and removes historical thinking blocks
+from the first changed row onward. A pure append keeps the old prefix.
+Visible answers, tool calls, their results and the active exchange remain.
+Remove visible copies of obsolete data explicitly. The journal and prior
+traces still contain the original events.
+
+RefVault indexes native payloads on the current journal branch by type and
+digest. A matching payload uses those bytes directly. Freehand writes a
+separate object only when it has no match, for example an imported image.
+The index follows the journal suffix on append and rebuilds on branch change.
+Hydration checks type and digest again. Pi may record the same data in
+multiple events. Prior objects, audit traces and backups remain intact.
+
+A publication authorizes its exact ordered handles. When a normal append
+extends the previous list, the cursor stores a parent revision, the added
+handles and a digest of the full list. A replacement or changed prefix
+stores a new list. Reopen resolves parents on the active branch and checks
+the digest. A lost ancestor or inconsistent digest blocks transport. Rebuilding
+the list from the current native projection could lose a handle issued by
+an earlier hook or authorize one the edit never received.
+
+Back up the journal **and** its sibling `.freehand/<session-id>/` if present.
+Never prune objects by inspecting only the current work file. Other branches
+and pending recovery can still refer to them. Forks import inherited objects
+on first use. Keep every ancestor journal and vault until those objects are
+local. A missing intermediate object permits looking farther back. A corrupt
+object, symlink or cycle stops the lookup.
+Sessions without a journal use `<runtime>/sessions/<id>/vault/` and have no
+process restart guarantee. Trace hashes cannot restore payloads.
+
+### Legacy drafts
+
+Freehand imports an edited array at the previous default path or an explicit
+draft path only when a completed publication on the same branch identifies
+the cut. It checks the position and fingerprint, validates the array, and
+requires opaque data to match the published view. A native edit after the
+cut, conflicting files, unverified attachments or a missing receipt block
+automatic import. Resolve the conflict [locally](../README.md#transcript-edits-pi-1120).
+
+The previous default file stays in place. Before replacing an explicit file,
+Freehand saves its exact bytes in a private `.legacy-<sha256>` sibling.
+It adds later journal rows once and records the import as a pending revision.
+The next open uses that revision. A process interruption during publication
+uses the [ordinary recovery path](recovery.md).
+
+### Confirmation and rejection
+
+1. Freehand checks the revision and structure, expands references, and pairs
+   calls with recorded results. One journal override holds the candidate,
+   new rows and the indexes of rows eligible for rollback. Freehand stages a
+   private file, records intent, renames it, then records publication.
+2. A successful main response appends `view_confirm`. Until then the pending
+   revision survives reopen. Side reads, compaction and warming wait. Each
+   edit narrows the fallback to unchanged groups still in the candidate.
+   A call and its results form a single group. Each duplicate counts once.
+   Older pending records with a full fallback use the same rule on reopen.
+3. A failed main reply with observed HTTP 400, 413, 415 or 422 that passes
+   the error filter appends `view_revert` and queues one continuation.
+   The diagnostic must identify an image, message content, ordering or tool
+   exchange affected by rollback. Freehand compares the complete submitted
+   and prospective fallback views, including later inputs. A named call must
+   change. Responses reports just the call ID portion of a Pi composite ID.
+   Image errors stay pending if any image would remain. The extension cannot
+   safely map a provider's numeric field path back through SDK conversion.
+   OpenAI Responses can accept the HTTP request and then reject a PNG
+   during streaming. On `openai/openai-responses`, Freehand also handles
+   HTTP 200 followed by a terminal error ending in
+   `could not parse image: unexpected end of file` if the pending view
+   contains a user image and the fallback has no image. It records status 200
+   and reason `image_parse_error`. Other stream errors stay pending.
+   The fallback orders retained groups as in the accepted view and keeps
+   subsequent inputs and tool outcomes. Deleted rows and previous versions
+   of changed groups stay out. The task may need restating if no usable
+   instructions remain. A second rejection without a pending revision
+   cannot trigger another rollback.
+4. A bare status and unrecognized errors stay pending. Known billing,
+   authentication, quota, rate-limit and missing-model errors are excluded. Other statuses, aborts and failures without an HTTP response
+   leave the edit pending. Pi supplies status without a request ID. Use one
+   writer and a trusted physical provider. A status alone cannot establish
+   which field caused rejection. Local validation errors follow [repair](repair.md).
+   A concurrent rewrite or missing object can block recovery. Keep the original
+   files and resolve the conflict before retrying.
+
+### Interrupted Bash operations
+
+After an interrupted Bash action, check the external result before
+authorizing more commands. Freehand scans the whole
+session for unpaired calls and interrupted results. It blocks normal
+model Bash and supported forks until the operator confirms at an idle
+interactive input. Declining keeps Bash paused. In a headless session,
+stop that writer and open the same session interactively to reconcile.
+A verified action must never be requested again. Repair still accepts
+only the exact output-only command selected by its own validator.
+Limitations include
+signal-like exit codes and the absence of a transaction with the shell.
+
+### Run both gates
+
+Run `npm run check:pi` with each SDK as described in the [upgrade procedure](#upgrade-procedure).
+The [recovery matrix](recovery.md) covers process interruption and prior formats.
+Keep formal results, holdout data and later diagnostics separate.
+See the [v0.2.0 release decision](freehand-release.md) for the exception.
+Gate 2 requires **GLM-5.3-Flash, DeepSeek-Flash, gpt-6.2-sol, and gpt-6.3-astra**.
+GLM uses Chat Completions, DeepSeek uses Anthropic Messages, and both GPT
+models use OpenAI Responses. Successful replies must identify the requested
+model in the raw stream. Use an authenticated Pi installation, a verified
+installed package root, and a new
+output directory. The command runs live, billable requests with synthetic
+data in disposable sessions. It makes no changes to the installed package.
+
+```sh
+base="$HOME/.pi/agent/git/github.com/cunninglab/pi-workbench"
+out=$(mktemp -d)/gate2
+node scripts/freehand-gate2.mjs "$base" "$out"
+node scripts/freehand-gate2.mjs --verify "$out"
+node scripts/freehand-gate2.mjs --check-cost "$out"
+```
+
+The first command alternates the order of both versions. Each model runs
+six pairs with 224 inventory rows and two pairs with 641 rows. Each task
+requires exact answers, one Bash effect, and recall after reopening.
+Separate cases check stale revisions and real provider rejections. A
+candidate-only probe asks the model for current Git state and estimated
+free context before and after Bash changes a worktree.
+
+Both flags check saved receipts offline. A behavioral pass requires all
+four models. Missing cache creation counts leave the DeepSeek input total
+incomplete. The cost check also fails if either workload costs more on any
+model. Pi estimates depend on the SDK price table and available usage.
+Compare them with provider invoices before budgeting.
+
+The separate `scripts/freehand-online.mjs PROVIDER MODEL image` diagnostic
+runs a valid edit followed by an invalid PNG import. Mode `role` injects
+an invalid role at the provider boundary. The paired no-tools control
+`scripts/freehand-cache.mjs PROVIDER MODEL` uses 20 requests per family.
+
+For a local exercise, run `node scripts/freehand-long.mjs --synthetic "$base"`
+with a separate v0.1.4 checkout as the control. The four tasks cover code,
+long recall, editing and recovery after interruption. Use the original
+long-task scorer for live receipts. Include failed attempts and report
+missing usage separately.
 
 ## Delegation through Bash
 
@@ -132,11 +302,70 @@ requests, launch workers or enforce a review gate.
 Freehand starts a new run at each Pi `session_start`, including reload and
 reopen. It counts successful assistant replies, including repair replies.
 Errors and aborts do not advance the counter. Editing the draft cannot change
-these totals. Existing lines stay frozen for prompt caching.
+these totals. Each outgoing request gets a fresh reading.
 
-The meter appears on the last user input, tool result, or extension message
-in a normal request. Repair diagnostics omit the meter. When the task resumes,
-the next reading includes the repair replies. The lines never enter the draft.
+Freehand appends one EphemeralTail after Pi converts a normal request and
+after calltrace captures the static payload. For ordinary Chat Completions
+turns it extends the final user or tool content. A tool string receives a
+blank line followed by telemetry. Block content receives a final text
+block. The SDK result and journal keep the original bytes. This keeps the
+call ID and tool role last. A top-level cache marker requires a separate
+message after the marked row. Anthropic and Bedrock retain explicit SDK
+cache markers before the final block. Providers with implicit
+caching control their own cache boundaries. The next request omits the previous
+runtime attachment. This can prevent a Codex WebSocket delta from matching its previous
+request. Neither cache hits nor transport savings are guaranteed. Unknown
+adapter shapes pass through. Repair diagnostics omit the tail.
+
+An assistant may echo a reading.
+The journal records that response. When projecting history for the SDK,
+Freehand omits thinking blocks with recognizable old readings. It preserves
+visible answers and the active tool exchange. Diagnostic traces replace
+matching string values with a redaction marker. The native journal keeps
+the original event. Freehand cannot detect arbitrary
+paraphrases or guarantee that the provider will never quote the tail.
+
+On OpenAI Responses, `openai/gpt-6.2-sol` and `openai/gpt-6.3-astra` take
+the compact tail in top-level `instructions`. These models place this
+field after the eligible input cache boundaries, as described in the
+[OpenAI caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).
+The original user and tool inputs stay byte-for-byte intact. Freehand
+skips leading developer tool declarations and checks the first system
+or developer message for Pi's exact working directory. Only a fixed
+`<cwd>` reference and formatted readings enter `instructions`. An existing
+instruction field or a missing directory match selects the in-band
+fallback. Other Responses models keep the in-band tail.
+
+On these GPT routes, `zai-coding-cn` Chat Completions and
+`minimax-cn/DeepSeek-Flash` Messages the fixed prompt describes the compact
+tail. The turn line lists the turn number, estimated free tokens
+over window size, cache hit rate and cost. After a successful response it
+also includes the last input size, cumulative input/output/cached tokens
+and elapsed seconds. The environment line lists cwd, Git status,
+background process count and sample age. A question mark means unavailable.
+Freehand uses `<cwd>` only when the initial system message or the Messages
+system field contains Pi's exact directory section. Otherwise it sends the
+JSON-escaped path. On DeepSeek the reading follows the SDK's existing
+cache marker, including after tool results.
+The next request omits the previous reading.
+
+The tail includes estimated headroom from the current serialized payload
+using four characters per token and a fixed allowance for inline image data.
+It excludes the tail and any output reserve. The hit rate covers measured
+input since startup. Before each normal provider request Freehand discards
+the prior sample and probes the current cwd. The two probes share an 80 ms
+deadline. Each reports its own result or marks it unavailable. A busy
+event loop can delay the timer. A newer request or shutdown cancels the
+pending observation. Age starts at collection time. Samples expire after
+two seconds or on a directory change. An external process can still change
+the environment between sampling and model execution.
+Git runs only in detected worktrees,
+with per-command time and output limits. Repositories with external clean
+filters report unavailable.
+Nested submodule changes are excluded. Linux reports a count of same-user
+processes in this cwd without a controlling terminal outside Pi's OS session,
+with a 512-process scan limit. This is a process count, not a job registry.
+No process commands or dirty paths are sent. The cwd is visible to the provider.
 
 `last request input` describes the previous successful reply in this run.
 It excludes pending edits and new messages. The first request shows
@@ -152,11 +381,20 @@ parent fields.
 Pi can fill missing fields with zero. Freehand checks for nonnegative integer
 counts, positive combined input, and a matching total. For Chat Completions
 it also checks the reported prompt and completion counts before Pi fills
-gaps. This distinguishes a fully cached prompt from a missing prompt count
+gaps. A missing cache-read counter on a measured Chat Completions receipt
+makes the cumulative hit count and rate unknown. Explicit zero is valid.
+If entire receipts are missing, a partial rate uses only measured inputs.
+This also distinguishes a fully cached prompt from a missing prompt count
 and accepts an explicit zero output. The meter matches counts by response
 ID so a concurrent cache refresh cannot replace the main reading. It keeps
 only IDs and counts for the current turn. If streams omit or reuse IDs,
 Freehand cannot reliably distinguish overlapping receipts.
+
+For Anthropic Messages, Freehand checks the raw input, output, cache read,
+and cache creation counters across the start and delta events. An omitted
+counter makes token totals and the hit rate unknown or partial. A provider
+zero counts as observed. Pi can still estimate cost from available inputs
+and outputs. The tail marks this with `est`.
 
 Without a raw Chat Completions receipt, Freehand requires positive output.
 This can omit genuine zero-output replies. Other omissions can go undetected
@@ -273,17 +511,17 @@ An empty new session returns an empty `messages` array with a revision.
 
 ## Work per request
 
-1. Read the draft once if a publication exists and hash its actual bytes.
+1. Read the draft if a publication exists and hash its actual bytes.
    Decode and validate only changed content. Encountering invalid UTF-8
    prevents adoption, just like invalid JSON.
 2. Recover the suffix after an accepted edit from Pi. Re-project when a
    native context edit has moved the boundary. Validate pending tool pairs.
-3. Publish the next working view before dispatch. The visible array
+3. Publish the next working view before dispatch. The published object
    omits run telemetry. It must include new user and tool rows even when the
    operator has made no edits. Keep the intent and receipt in Pi's journal.
-4. Prepare the SDK messages with matching usage only, attach run telemetry
-   to the wire projection and let Pi handle provider conversion. Restrict
-   the converted declarations and optionally record the sanitized request.
+4. Prepare SDK messages with matching usage only. Let Pi convert them.
+   Restrict declarations, record the sanitized static request if enabled,
+   then append the current tail.
    The Bridge is unnecessary for terminal-only operation.
 
 ## Why keep these steps
@@ -304,8 +542,8 @@ An empty new session returns an empty `messages` array with a revision.
   confirmation distinguishes an external rewrite after publication from a
   failed rename followed by conflicting edits. In-memory Pi uses the same
   custom entries so idle reload does not drop a pending edit. In-memory
-  state has no process-restart guarantee. The visible JSON file still has
-  the original formatting and the same journal schema.
+  state has no process-restart guarantee. The work file now carries a revision.
+  An [unpublished legacy array](#legacy-drafts) needs a verifiable publication boundary.
 * Use journal position as the authority, and fingerprint at the projected
   position as a consistency check. The old timestamp fallback could restore
   deleted content and discard late rows. Identical messages can occupy
@@ -320,10 +558,8 @@ An empty new session returns an empty `messages` array with a revision.
   copy. The working file and the provider payload still require linear work
   in bytes. Repeated full publications over a growing session can cost
   quadratic total bytes. No fsync or machine-power-loss guarantee is implied.
-* Index existing telemetry by timestamp, then check full identity before
-  reuse. This avoids hashing untouched imported history. A WeakMap keyed
-  by Pi objects would miss after each structured clone. [Turn lines](#model-visible-usage)
-  cover the current run. Pi keeps the original receipts in its journal.
+* Keep transient data out of historical messages. Pi owns the receipts.
+  Recompute the current [usage line](#model-visible-usage) for each dispatch.
 * Recorder and Bridge failure isolation need separate behavior. A slow
   reader reconnects for a snapshot. A partial recorder write disables
   appends until reopen. Traces never drive recovery. File recovery and
@@ -350,7 +586,8 @@ repetition of the short workload. It sums the content fields including system
 text after replacing the random directory suffix and elapsed seconds. First
 request text was 474 native and 449 with either Freehand. At request 12 the
 counts were 529 and 979 respectively. The extra 450 tokens at that point
-include the replayed telemetry. Removing it would change the product.
+include replayed telemetry in that earlier version. These measurements
+do not describe the current tail.
 This one illustrative encoding excludes protocol framing and tool schemas.
 It cannot predict a provider invoice. The tokenizer is outside the project
 dependencies. Run the local probe against `bench/d431f63-measured` (the
@@ -415,9 +652,8 @@ The same review found that malformed signatures could pass local
 validation. Pi's public thinking, text and tool-call signatures are optional
 strings. Each non-string fixture reached a third request on the old code.
 The new gate rejects it before committing an override, blocks compaction
-and permits explicit repair. Strings remain opaque. A malformed string
-can still be rejected by a particular adapter. Preserve provider metadata
-when editing. See `red-review`, `red-signatures` and the two green logs.
+and permits explicit repair. Strings remain opaque. An adapter can still reject a malformed string. Current
+work files represent provider metadata with opaque handles. See `red-review`, `red-signatures` and the two green logs.
 
 An earlier independent review reproduced a torn log followed by another
 write, a lost user row after native omissions and a lost row during
